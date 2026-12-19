@@ -53,9 +53,26 @@ enum Conn {
     Http { agent: ureq::Agent, url: String, headers: Vec<(String, String)>, session: Option<String>, protocol: String },
 }
 
+/// Tags an `anyhow::Error` produced in `Conn::send` as "the server rejected our session id", so `rpc_inner` can
+/// re-surface it as `RpcErr::SessionExpired` (which `send` cannot return directly — it yields `anyhow::Error`).
+#[derive(Debug)]
+struct SessionExpiredMarker;
+
+impl std::fmt::Display for SessionExpiredMarker {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("MCP session rejected by the server")
+    }
+}
+
+impl std::error::Error for SessionExpiredMarker {}
+
 enum RpcErr {
     Remote(String),
     Transport(anyhow::Error),
+    /// The server rejected our cached `Mcp-Session-Id` (HTTP 404, or 400 while a session was sent): per the MCP
+    /// Streamable-HTTP transport this means the session expired or the server restarted. Only raised when a session
+    /// id was actually sent, so a wrong URL (404 on `initialize`, which carries no session) stays a plain transport error.
+    SessionExpired,
 }
 
 impl From<RpcErr> for anyhow::Error {
@@ -63,6 +80,7 @@ impl From<RpcErr> for anyhow::Error {
         match e {
             RpcErr::Remote(m) => anyhow!("{m}"),
             RpcErr::Transport(e) => e,
+            RpcErr::SessionExpired => anyhow!("the MCP server rejected the session (it expired or restarted)"),
         }
     }
 }
@@ -125,7 +143,16 @@ impl Conn {
                 if let Some(s) = session.as_deref() { r = r.header("Mcp-Session-Id", s); }
                 let resp = r.send(m.to_string()).with_context(|| format!("POST {url}"))?;
                 let status = resp.status().as_u16();
-                if status >= 400 { bail!("{url} answered HTTP {status}"); }
+                if status >= 400 {
+                    // A 404 (or a 400) while we hold a session id means the server lost or rejected it — the MCP
+                    // Streamable-HTTP signal to re-initialise. Tag the error so rpc_inner can turn it into
+                    // RpcErr::SessionExpired and Hub::call can retry once. A 404 with no session (a wrong URL, which
+                    // fails `initialize`) is an ordinary transport error and is not retried.
+                    if session.is_some() && (status == 404 || status == 400) {
+                        return Err(anyhow::Error::new(SessionExpiredMarker).context(format!("{url} answered HTTP {status}")));
+                    }
+                    bail!("{url} answered HTTP {status}");
+                }
                 if let Some(s) = resp.headers().get("mcp-session-id").and_then(|s| s.to_str().ok()).filter(|s| !s.is_empty()) {
                     *session = Some(s.to_string());
                 }
@@ -166,7 +193,8 @@ impl Conn {
 
     /// One request and its result. Server requests that arrive meanwhile are answered (`ping`) or refused.
     fn rpc_inner(&mut self, id: u64, method: &str, params: Value) -> Result<Value, RpcErr> {
-        let direct = self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}), Some(id)).map_err(RpcErr::Transport)?;
+        let direct = self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}), Some(id))
+            .map_err(|e| if e.downcast_ref::<SessionExpiredMarker>().is_some() { RpcErr::SessionExpired } else { RpcErr::Transport(e) })?;
         let end = std::time::Instant::now() + timeout();
         let v = match direct {
             Some(v) => v,
@@ -272,20 +300,37 @@ impl Hub {
 
     /// Calls `tool` on `server`. A protocol failure (or a timeout) is an error and drops the connection, so the next
     /// call starts the server again; a tool's own failure comes back as `is_error` for the model to read.
+    ///
+    /// If the server rejected our cached session (it expired or restarted, answered HTTP 404), the call is retried
+    /// once on a freshly initialised connection. This is safe from double execution: a 404 means the server turned
+    /// the request away before dispatching the tool, so the tool never ran. The whole call holds this server's lock,
+    /// so no other call can interleave with the retry.
     pub fn call(&self, server: &str, tool: &str, args: Value) -> anyhow::Result<Value> {
         self.load(false);
         let s = self.servers.lock().unwrap().iter().find(|(n, _)| n == server).map(|(_, s)| s.clone()).with_context(|| format!("no MCP server {server:?}"))?;
         let mut s = s.lock().unwrap();
-        s.up()?;
-        s.next += 1;
-        let id = s.next;
-        let r = match s.conn.as_mut().unwrap().rpc_inner(id, "tools/call", json!({"name": tool, "arguments": args})) {
-            Ok(r) => r,
-            // "unknown tool" and the like leave the connection usable; transport or protocol failures do not.
-            Err(RpcErr::Remote(m)) => bail!("{m}"),
-            Err(RpcErr::Transport(e)) => {
-                s.conn = None;
-                return Err(e);
+        let mut retried = false;
+        let r = loop {
+            s.up()?;
+            s.next += 1;
+            let id = s.next;
+            match s.conn.as_mut().unwrap().rpc_inner(id, "tools/call", json!({"name": tool, "arguments": args.clone()})) {
+                Ok(r) => break r,
+                // "unknown tool" and the like leave the connection usable; transport or protocol failures do not.
+                Err(RpcErr::Remote(m)) => bail!("{m}"),
+                Err(RpcErr::SessionExpired) if !retried => {
+                    // The session is gone (server restarted). Drop it, re-initialise, and try the call once more.
+                    retried = true;
+                    s.conn = None;
+                }
+                Err(RpcErr::SessionExpired) => {
+                    s.conn = None;
+                    bail!("the MCP server {server:?} rejected the session again after re-initialising; is it restarting?");
+                }
+                Err(RpcErr::Transport(e)) => {
+                    s.conn = None;
+                    return Err(e);
+                }
             }
         };
         let text: Vec<String> = r["content"].as_array().into_iter().flatten().map(|b| match b["type"].as_str() {
