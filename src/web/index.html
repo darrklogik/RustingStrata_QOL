@@ -295,11 +295,17 @@ mark { background: var(--accent-soft); color: var(--accent); }
 .line > span { color: var(--accent); padding: 2px 0; font-weight: 700; }
 #input { border: 0; background: none; padding: 2px 0; resize: none; max-height: 40vh; display: block; box-shadow: none; }
 #input:focus-visible { outline: none; }
+#copyin { align-self: flex-start; flex: none; margin-top: 1px; opacity: 0; pointer-events: none; }
+.line:focus-within:has(#input:not(:placeholder-shown)) #copyin { opacity: 1; pointer-events: auto; }
 .tools { position: relative; display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; min-width: 0; }
 .tools > button:not(#send), .opt { display: flex; align-items: center; color: var(--muted); border: 1px solid var(--line); background: none; white-space: nowrap; transition: border-color var(--fast), color var(--fast), background var(--fast); }
 .tools > button:not(#send) { gap: 6px; padding: 3px 10px; cursor: pointer; }
 .opt label { display: flex; align-items: center; gap: 7px; padding: 3px 9px; cursor: pointer; }
 .tools > button:not(#send):hover:not(:disabled), .opt:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+/* The + attach button is icon-only; colour it with the theme accent (like the send button)
+   so it reads as part of the theme in every tint, not as a washed-out white/grey chip. */
+#attach { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+#attach:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); filter: brightness(1.1); }
 .opt:has(:focus-visible) { border-color: var(--accent); }
 .opt:has(input:checked), .opt:has(option:checked:not([value="off"], [value="none"])) { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .opt .dropbtn { width: auto; gap: 4px; padding: 0; border: 0; background: none; color: inherit; }
@@ -374,6 +380,12 @@ body:not(.showfiles) #fpanel, body:not(.showfiles) #fclose, body:not(.showpanel)
 .thumb { position: relative; width: 64px; height: 64px; }
 .thumb img { width: 100%; height: 100%; object-fit: cover; border: 1px solid var(--line); }
 .thumb button { position: absolute; top: -7px; right: -7px; width: 18px; height: 18px; padding: 0; line-height: 1; background: var(--surface); border-color: var(--line); }
+.attcount { display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; padding: 1px 7px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted); font-size: 12px; vertical-align: middle; }
+.attcount .icon { width: 12px; height: 12px; }
+.attcount i { font-style: normal; font-variant-numeric: tabular-nums; }
+.tchip { display: flex; align-items: center; gap: 4px; max-width: 220px; padding: 3px 6px; border: 1px solid var(--line); background: var(--bg); font-size: 12px; }
+.tchip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tchip button { width: 16px; height: 16px; padding: 0; line-height: 1; flex: none; }
 /* Slash commands: the list above the composer, the goal and loop bars, the context meter, a summary card. */
 .box { position: relative; }
 #cmdlist { top: auto; bottom: calc(100% + 4px); left: -1px; right: -1px; width: auto; max-width: none; max-height: 46vh; }
@@ -540,11 +552,12 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
   <form id="form">
     <div id="bars" hidden></div>
     <div class="box">
-      <div class="line"><span aria-hidden="true">&gt;</span><textarea id="input" rows="1" placeholder="message, or / for commands" aria-label="Message"></textarea></div><div id="cmdlist" class="droplist" role="listbox" aria-label="Commands" hidden></div>
+      <div class="line"><span aria-hidden="true">&gt;</span><textarea id="input" rows="1" placeholder="message, or / for commands" aria-label="Message"></textarea><button id="copyin" class="act only copy" type="button" title="Copy message text" aria-label="Copy message text" data-ic="copy"></button></div><div id="cmdlist" class="droplist" role="listbox" aria-label="Commands" hidden></div>
       <div id="preview" hidden></div>
       <div class="tools">
-        <button id="attach" type="button" title="Attach an image" data-ic="image">image</button>
-        <input id="file" type="file" accept="image/*" hidden>
+        <button id="attach" type="button" title="Attach images or text files" aria-label="Attach images or text files" data-ic="plusbox"></button>
+        <input id="file" type="file" accept="image/*" multiple hidden>
+        <input id="attfile" type="file" accept=".txt,.md,.json,.csv,.log,.py,.js,.ts,.rs,.html,.css,.yaml,.yml,.toml,.xml,text/*" multiple hidden>
         <span class="opt"><label>think<select id="think" aria-label="Thinking"><option value="off">off</option><option value="low">low</option><option value="high">high</option><option value="xhigh">xhigh</option></select></label><button class="info" type="button" aria-label="About think" aria-describedby="tip-think">i<span class="tip" id="tip-think" role="tooltip"><b>think</b>How much the model reasons before it answers. Higher is slower and often better on hard questions. The lowest level turns thinking off.</span></button></span>
         <span class="opt" id="toolsl" hidden><label><input id="tools" type="checkbox"><span id="toolsn">tools</span></label><button class="info" type="button" aria-label="About tools" aria-describedby="tip-tools">i<span class="tip" id="tip-tools" role="tooltip"><b>tools</b>The model may run commands and write files in this chat's folder, and call the tools of your MCP servers. Choose which under "run", Tools. Each call asks you first unless you turn that off there.</span></button></span>
         <span class="opt"><label><input id="cmpon" type="checkbox">compare</label><button class="info" type="button" aria-label="About compare" aria-describedby="tip-cmp">i<span class="tip" id="tip-cmp" role="tooltip"><b>compare</b>Answers your next message twice and shows both side by side. A uses the model and settings in use. B uses the ones you choose in the row below.</span></button></span>
@@ -686,9 +699,21 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
     <h3>This computer <small id="threads"></small></h3>
     <div id="meters"></div>
   </section>
+  <section>
+    <h3>Version</h3>
+    <div class="name" id="srvver">–</div>
+  </section>
 </div>
 </aside>
 
+<dialog id="attdlg" aria-label="Attach files">
+  <header><b>attach to your message</b><button id="attclose" class="act only" type="button" aria-label="Close" title="Close" data-ic="x"></button></header>
+  <div class="row" style="margin:10px 0;gap:8px">
+    <button id="attpickimg" type="button" data-ic="image">images</button>
+    <button id="attpicktxt" type="button" data-ic="file">text files</button>
+  </div>
+  <p class="note">Images go to the model as pictures. Text files are sent with their file name and size, up to 4 attachments and 1 MB each. Attached text is added to your message when you press send.</p>
+</dialog>
 <dialog id="dlg" aria-label="Settings">
   <header role="tablist">
     <button role="tab" data-tab="models" aria-selected="true" type="button">models</button>
@@ -777,6 +802,11 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
         <div class="row" style="margin-top:8px;align-items:center"><p class="note" id="cnote" style="flex:1;margin:0"></p><button id="csave" type="button" data-ic="plus">save</button></div>
       </div>
     </div>
+    <div class="srv">
+      <header><span>chat view</span></header>
+      <header><label><input id="autoscroll" type="checkbox" checked><span>autoscroll to end of chat</span></label></header>
+      <p class="note">Keeps the chat at the bottom as new text arrives. Turn it off to read older messages while the model is still writing; the chat then stays where you left it.</p>
+    </div>
   </div>
   <div class="tab" id="tab-conn" hidden>
     <label for="tint">color theme</label>
@@ -805,6 +835,9 @@ const store = {
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 // A streamed reply keeps the chat at its bottom only while the reader is there: a scroll up stops the follow.
 let stick = true;
+// Settings, chat tab: "autoscroll to end of chat". On (default) the chat follows new
+// text; off, it stays where the reader left it. Stored like the other chat settings.
+const autoScrollOn = () => $('autoscroll')?.checked !== false;
 document.getElementById('chat')?.addEventListener('scroll', e => { const c = e.target; stick = c.scrollHeight - c.scrollTop - c.clientHeight < 8; });
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
 const gb = n => n >= 2 ** 30 ? (n / 2 ** 30).toFixed(1) + ' GB' : (n / 2 ** 20).toFixed(0) + ' MB';
@@ -826,6 +859,7 @@ const IC = {
   cmp: '<rect x="3" y="4" width="7" height="16" rx="1"/><rect x="14" y="4" width="7" height="16" rx="1"/>',
   server: '<rect x="4" y="4" width="16" height="7" rx="1"/><rect x="4" y="13" width="16" height="7" rx="1"/><path d="M8 7.5h.01M8 16.5h.01"/>',
   file: '<path d="M6 3h8l4 4v14H6zM14 3v4h4"/>', down: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>', up: '<path d="M12 16V5M7 9l5-5 5 5M5 20h14"/>', search: '<circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/>',
+  plusbox: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 8v8M8 12h8"/>', clip: '<path d="M17 7l-7.5 7.5a2 2 0 0 0 3 3L18 12l-6-6a4 4 0 0 0-5.7 5.7l7 7"/>',
 };
 const ic = n => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${IC[n]}</svg>`;
 for (const b of document.querySelectorAll('[data-ic]')) b.insertAdjacentHTML('afterbegin', ic(b.dataset.ic));
@@ -1354,6 +1388,8 @@ function merge(text, reid = disk) {
   for (const c of inc) {
     // Images are shown with <img src>: only inline data is kept, so an imported file cannot make the page fetch a URL.
     for (const m of migrate(c).nodes) if (m.images) m.images = Array.isArray(m.images) ? m.images.filter(u => typeof u === 'string' && u.startsWith('data:image/')) : [];
+    // Attached text files: keep only well-formed entries {name, size, text}; drop anything else.
+    for (const m of migrate(c).nodes) if (m.afiles != null) m.afiles = Array.isArray(m.afiles) ? m.afiles.filter(f => f && typeof f.name === 'string' && typeof f.text === 'string') : [];
     if (reid && !chatOk(c.id)) c.id = chatId();
     const k = chats.findIndex(x => x.id === c.id);
     if (k < 0) { chats.push(c); n++; dirty.add(c.id); } else if (c.at > chats[k].at) { chats[k] = c; n++; dirty.add(c.id); }
@@ -1384,30 +1420,62 @@ $('impfile').onchange = async e => {
 let pendingImages = [];
 function renderPreview() {
   const p = $('preview');
-  p.replaceChildren(...pendingImages.map((url, i) => {
+  const imgs = pendingImages.map((url, i) => {
     const d = el('div', 'thumb');
     const img = el('img'); img.src = url; img.alt = 'Attached image';
     const b = el('button', 'ghost', '×'); b.type = 'button'; b.title = 'Remove'; b.onclick = () => { pendingImages.splice(i, 1); renderPreview(); };
     d.append(img, b);
     return d;
-  }));
-  p.hidden = !pendingImages.length;
+  });
+  const files = pendingFiles.map((f, i) => {
+    const d = el('div', 'tchip');
+    const nm = el('span', '', esc(f.name));
+    const b = el('button', 'ghost', '×'); b.type = 'button'; b.title = 'Remove ' + f.name; b.onclick = () => { pendingFiles.splice(i, 1); renderPreview(); };
+    d.append(nm, b);
+    return d;
+  });
+  p.replaceChildren(...imgs, ...files);
+  p.hidden = !pendingImages.length && !pendingFiles.length;
 }
 function addImage(url) {
-  if (pendingImages.length >= 4) { status('At most 4 images per message', true); return; }
+  if (pendingImages.length + pendingFiles.length >= ATT_MAX) { status(`At most ${ATT_MAX} attachments per message`, true); return; }
   if (!url.startsWith('data:image/')) return;
   pendingImages.push(url);
   renderPreview();
 }
-$('attach').onclick = () => $('file').click();
+// Multimodal attachments: images (data URLs, as before) plus text files (name, size, content).
+// Limits match the image rule: 4 attachments per message; text files capped at 1 MB each.
+let pendingFiles = [];
+const ATT_MAX = 4, ATT_TEXT_MAX = 1 << 20;
+$('attach').onclick = () => $('attdlg').showModal();
+$('attclose').onclick = () => $('attdlg').close();
+$('attdlg').addEventListener('click', e => { if (e.target === $('attdlg')) $('attdlg').close(); });
+$('attpickimg').onclick = () => { $('attdlg').close(); $('file').click(); };
+$('attpicktxt').onclick = () => { $('attdlg').close(); $('attfile').click(); };
 $('file').onchange = e => {
   for (const f of e.target.files || []) {
+    if (pendingImages.length + pendingFiles.length >= ATT_MAX) { status(`At most ${ATT_MAX} attachments per message`, true); break; }
     const r = new FileReader();
     r.onload = () => addImage(r.result);
     r.readAsDataURL(f);
   }
   e.target.value = '';
 };
+$('attfile').onchange = async e => {
+  for (const f of e.target.files || []) {
+    if (pendingImages.length + pendingFiles.length >= ATT_MAX) { status(`At most ${ATT_MAX} attachments per message`, true); break; }
+    if (f.size > ATT_TEXT_MAX) { status(`${f.name} is over 1 MB. Attach it under settings, files instead.`, true); continue; }
+    const text = await f.text();
+    pendingFiles.push({ name: f.name, size: f.size, text });
+  }
+  renderPreview();
+  e.target.value = '';
+};
+// Text of the pending attachments as injected into the message: a fenced block per file with
+// its metadata, so the model can tell files apart and cite them by name.
+const filesBlock = () => pendingFiles.length
+  ? '\n\n' + pendingFiles.map(f => `[Attached file: ${f.name} (${f.size} bytes)]\n\`\`\`\n${f.text}\n\`\`\``).join('\n\n')
+  : '';
 document.addEventListener('paste', e => {
   for (const item of e.clipboardData?.items || []) {
     if (item.type.startsWith('image/')) {
@@ -1475,10 +1543,22 @@ function rename(c, a) {
 
 // Markdown subset: code fences, headings, rules, quotes, tables, nested lists, bold, italics, strikethrough,
 // inline code, links. Model text is escaped first; only the tags written here reach the page.
+// Bare http(s) URLs become clickable links (new tab). Runs after the markdown link pass and
+// skips text already inside an href="..." or <code>...</code>, so markdown links and code
+// samples are never double-processed. Trailing punctuation like . , ; : ! ? stays outside.
+const linkify = h => h.replace(/(^|[^"'>\w])((?:https?:)\/\/[^\s<>"']+[A-Za-z0-9\/?#=&%$\-~+@!*(),;:])/g,
+  (m, pre, url) => {
+    const trail = url.match(/[.,;:!?)]+$/);           // keep trailing punctuation out of the link
+    const u = trail ? url.slice(0, url.length - trail[0].length) : url;
+    if (!u) return m;
+    return `${pre}<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>${trail ? trail[0] : ''}`;
+  });
 function inline(s) {
-  return esc(s).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+  const h = esc(s).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, '$1<em>$2</em>').replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
     .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)"]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  // Only linkify outside <code> spans: split on code, linkify the rest, rejoin.
+  return h.split(/(<code>[^<]*<\/code>)/g).map(part => part.startsWith('<code>') ? part : linkify(part)).join('');
 }
 // ponytail: one generic tokenizer, not a grammar per language. Known miss: Rust lifetimes ('a) can read as a
 // string start. Swap in per-language rules only if that becomes a real complaint.
@@ -1568,8 +1648,9 @@ function md(s) {
 document.addEventListener('click', e => {
   const b = e.target.closest('.copy');
   if (!b) return;
-  const text = b.dataset.text ?? b.closest('.code').querySelector('code').textContent;
-  navigator.clipboard?.writeText(text).then(() => { const o = b.innerHTML; b.innerHTML = ic('check') + 'copied'; setTimeout(() => b.innerHTML = o, 1200); });
+  const text = b.id === 'copyin' ? $('input').value : (b.dataset.text ?? b.closest('.code').querySelector('code').textContent);
+  if (!text) return;
+  navigator.clipboard?.writeText(text).then(() => { const o = b.innerHTML; b.innerHTML = ic('check') + (b.id === 'copyin' ? '' : 'copied'); setTimeout(() => b.innerHTML = o, 1200); });
 });
 
 // The files of the open chat: its sandbox folder (GET /api/sandbox/files, GET and POST /api/sandbox/file, POST
@@ -1711,6 +1792,12 @@ function cutNote(m) {
   return `Stopped at the max tokens limit${lim}.`;
 }
 const thinkOpen = new WeakMap();   // message -> the open state the reader clicked
+// Tool-output open state. With "autoscroll to end of chat" ON, a box the reader opens
+// collapses again after TCLOSE_MS (the chat keeps following the stream). With it OFF,
+// boxes the reader open stay open; boxes default to closed either way.
+const TCLOSE_MS = 15000;
+const tcallState = new WeakMap();   // tool message -> { open, timer }
+const tclose = d => { d.open = false; const st = tcallState.get(d.__tm); if (st) { clearTimeout(st.timer); st.timer = null; } };
 function body(node, m, live) {
   const thinking = live && !m.content;
   const label = thinking ? 'thinking…' : m.thinkS ? `thought ${secs(m.thinkS)}` : 'thought';
@@ -1774,7 +1861,7 @@ function metaLine(m, isLast, pick) {
   if (v) d.append(v);
   if (pick !== false) for (const t of m.meta || []) d.append(el('span', '', esc(t)));   // compare shows the speed in its column header
   const btn = (icon, label, fn) => { const b = act(icon, '', label); if (fn) b.onclick = fn; d.append(b); return b; };
-  if (m.role === 'user') btn('edit', 'edit', () => edit(m, d.parentElement));
+  if (m.role === 'user') { btn('edit', 'edit', () => edit(m, d.parentElement)); const c = btn('copy', 'copy'); c.classList.add('copy'); c.dataset.text = m.content; }
   else if (!m.error) { const c = btn('copy', 'copy'); c.classList.add('copy'); c.dataset.text = m.content; }
   // A user message at the end (after a branch or a delete) can be answered.
   if (m.role === 'assistant' || isLast) btn('regen', m.role === 'user' ? 'reply' : 'regenerate', () => regenerate(m));
@@ -1796,7 +1883,7 @@ function edit(m, node) {
   if (busy) return;
   const ta = el('textarea'); ta.value = m.content; ta.rows = Math.min(12, m.content.split('\n').length + 1); ta.setAttribute('aria-label', 'Edit message');
   const ok = act('send', 'send'), no = act('x', 'cancel');
-  ok.onclick = () => { const t = ta.value.trim(); if (!t || busy) return; cur.leaf = m.up; add(cur, { role: 'user', content: t, images: m.images || [] }); cur.at = Date.now(); save(); reply(); };
+  ok.onclick = () => { const t = ta.value.trim(); if (!t || busy) return; cur.leaf = m.up; add(cur, { role: 'user', content: t, images: m.images || [], ...(m.afiles ? { afiles: m.afiles } : {}) }); cur.at = Date.now(); save(); reply(); };
   no.onclick = show;
   node.replaceChildren(ta, ok, no); ta.focus();
 }
@@ -1858,7 +1945,7 @@ function show() {
     for (from = i + 1; p[from] && p[from].role !== 'user'; from++);
   });
   draw(box, p.slice(from), end);
-  $('chat').scrollTop = $('chat').scrollHeight;
+  if (autoScrollOn()) $('chat').scrollTop = $('chat').scrollHeight;
 }
 // Draws messages into `box`. `end` is the last message of the active path; `pick` goes to `vers`.
 // Each user message is a card; the steps of a reply (answers, tool calls, their results) share one card.
@@ -1876,8 +1963,17 @@ function draw(box, list, end, pick) {
     if (m.compact) { card = null; box.append(compactCard(m, fresh)); return; }
     if (m.role === 'user') {
       card = null;
-      const c = head('you', 'you', m), w = el('div', 'umsg' + (m === end ? ' last' : '')), d = el('div', 'u'); d.textContent = m.content;
+      const c = head('you', 'you', m), w = el('div', 'umsg' + (m === end ? ' last' : '')), d = el('div', 'u');
+      // With attached text files the message text already holds the fenced blocks; show the
+      // typed part only so the card stays readable, and let the paperclip carry the count.
+      d.textContent = m.afiles?.length ? m.content.split('\n\n[Attached file:')[0] : m.content;
       for (const url of m.images || []) { const img = el('img'); img.src = url; img.alt = 'Attached image'; d.append(img); }
+      const natt = (m.images?.length || 0) + (m.afiles?.length || 0);
+      if (natt) {
+        const clip = el('span', 'attcount', ic('clip') + `<i>${natt}</i>`);
+        clip.title = [...(m.images || []).map(() => 'image'), ...(m.afiles || []).map(f => f.name)].join(', ');
+        d.append(clip);
+      }
       w.append(d, metaLine(m, m === end, pick));
       c.append(w); if (fresh) c.classList.add('enter'); return;
     }
@@ -1889,6 +1985,26 @@ function draw(box, list, end, pick) {
       const call = list.slice(0, i).reverse().flatMap(x => x.calls || []).find(c => c.id === m.id);
       s.textContent = `${m.error ? 'tool failed' : 'tool'}: ${m.name}`;
       pre.textContent = (call ? call.args + '\n\n' : '') + m.content;
+      d.__tm = m;
+      const st = tcallState.get(m);
+      if (st?.open) {                       // the reader opened it: keep it open across redraws
+        d.open = true;
+        // The 15s auto-close only applies while autoscroll is ON; with it OFF the box stays.
+        if (autoScrollOn()) st.timer = setTimeout(() => tclose(d), Math.max(0, (st.at || 0) + TCLOSE_MS - Date.now()));
+      } else {                              // default: closed (autoscroll ON or OFF)
+        d.open = false;
+        if (st?.timer) clearTimeout(st.timer);
+      }
+      s.onclick = () => {
+        const cur = tcallState.get(m) || {};
+        if (d.open) {                       // reader is closing it
+          clearTimeout(cur.timer);
+          tcallState.set(m, { open: false });
+        } else {                            // reader opened it
+          tcallState.set(m, { open: true, at: Date.now(), timer: null });
+          if (autoScrollOn()) tcallState.get(m).timer = setTimeout(() => tclose(d), TCLOSE_MS);
+        }
+      };
       d.append(s, pre); put(d);
       if (m.files?.length) put(chips(m.files));
       return;
@@ -1937,7 +2053,7 @@ function compare(u, [a, b], end) {
   if (isNew({ nid: `cmp ${u.nid} ${a.nid} ${b.nid}`, at: Date.now() })) w.classList.add('enter');
   return w;
 }
-$('new').onclick = () => { halt(); cur = null; pendingImages = []; renderPreview(); save(); show(); $('input').focus(); document.body.classList.remove('showside'); };
+$('new').onclick = () => { halt(); cur = null; pendingImages = []; pendingFiles = []; renderPreview(); save(); show(); $('input').focus(); document.body.classList.remove('showside'); };
 
 // Asks for a reply to the chat. `cont` continues the last reply instead: the server takes an assistant message at the
 // end of the request as the start of its answer and returns only the new text.
@@ -2011,7 +2127,7 @@ async function reply(cont, round = 0, set = runSet(), sum) {
           const s = (performance.now() - (tr || t1)) / 1000;
           live = { rate: s > .5 ? n / s : 0 }; sbar();
           status(t1 ? `writing… ${n} tokens` : 'thinking…');
-          if (stick) $('chat').scrollTop = $('chat').scrollHeight;
+          if (stick && autoScrollOn()) $('chat').scrollTop = $('chat').scrollHeight;
         }
       }
     }
@@ -2144,17 +2260,21 @@ const fresh = title => { cur = { id: chatId(), title, at: Date.now(), system: ne
 async function send(text, auto) {
   if (busy) return false;
   const images = pendingImages.splice(0);
+  const files = pendingFiles.splice(0);
   renderPreview();
-  if (!text && !images.length) return false;
+  if (!text && !images.length && !files.length) return false;
+  // Attached text goes into the message the model sees: the typed text, then each file as a
+  // fenced block with its name and size. The node keeps `files` for display and re-sends.
+  if (files.length) text = (text + filesBlock()).trim();
   if (!await autoCompact()) {
-    if (!auto) { $('input').value = text; pendingImages = images; renderPreview(); }
+    if (!auto) { $('input').value = text; pendingImages = images; pendingFiles = files; renderPreview(); }
     if (!$('status').classList.contains('bad')) status('Not sent: the summary did not finish. Send again, or turn off auto compact in settings, chat.', true);
     return false;
   }
   if (!cur) fresh(text.slice(0, 60) || 'image');
   const chat = cur, g = chat.goal;
   if (g && !auto) g.round = 0;   // a message of yours starts the goal's rounds again
-  const u = add(chat, { role: 'user', content: text, images });
+  const u = add(chat, { role: 'user', content: text, images, ...(files.length ? { afiles: files } : {}) });
   chat.at = Date.now();
   save();
   const m = await runs(u, $('cmpon').checked && cmpC ? [{ model: cmpA }, cmpC.get()] : [{}]) && path(chat).at(-1);
@@ -2209,7 +2329,7 @@ $('form').onsubmit = e => {
   // Enter ignores a disabled submit button.
   if (unloading) { status('Unloading: wait for it to finish before sending.'); return; }
   const t = $('input').value.trim();
-  if (!t && !pendingImages.length) return;
+  if (!t && !pendingImages.length && !pendingFiles.length) return;
   const c = parse(t);
   if (c.bad) return status(`No command /${c.bad}. Type /help.`);
   $('input').value = ''; $('input').style.height = ''; cmdShow();
@@ -2455,6 +2575,9 @@ const cmdPick = c => { $('input').value = '/' + c.name + (c.args ? ' ' : ''); $(
 // Settings, chat tab.
 for (const id of ['acpct', 'ackeep', 'acextra', 'goalmax', 'loopmax']) { $(id).value = store.get(id, $(id).value); $(id).oninput = () => { store.set(id, $(id).value); ctxShow(); }; }
 $('acon').checked = store.get('acon', '') === '1'; $('acon').onchange = () => store.set('acon', $('acon').checked ? '1' : '');
+// Autoscroll defaults to ON: an absent stored value means "on" (checked in the markup).
+$('autoscroll').checked = store.get('autoscroll', '1') === '1';
+$('autoscroll').onchange = () => { store.set('autoscroll', $('autoscroll').checked ? '1' : ''); stick = true; };
 function cmdRows() {
   $('cmdrows').replaceChildren(...mine.map(c => {
     const r = el('div', 't cmd'), t = el('small'), ed = act('edit', '', 'Edit /' + c.name), del = act('trash', '', 'Delete /' + c.name);
@@ -2581,6 +2704,24 @@ let listed = false;
 drop($('tint'));
 $('tint').value = store.get('tint', 'auto'); $('tint').sync(); tint();
 $('tint').onchange = () => { store.set('tint', $('tint').value); tint(); };
+// The server's version, from GET /props (build_info: "rustingstrata X.Y.Z"). Best effort:
+// shown in the server panel's Version line; left as "–" when the server does not answer.
+let srvVerTried = false;
+async function srvVersion(force) {
+  if (srvVerTried && !force) return;          // one good read is enough; stats() may re-call
+  for (let i = 0; i < 3; i++) {
+    try {
+      // Cache-buster: some proxies/cache the props of a previous server build.
+      const j = await api('/props?_=' + Date.now());
+      const v = String(j.build_info || '').replace(/^rustingstrata\s*/i, '');
+      if (v) { $('srvver').textContent = 'rustingstrata ' + v; $('srvver').title = 'from GET /props'; srvVerTried = true; return; }
+    } catch (e) { /* offline, no route, or key not restored yet: retry below */ }
+    if (i < 2) await new Promise(r => setTimeout(r, 700 * (i + 1)));
+  }
+  // All retries failed: say so plainly instead of a silent dash.
+  $('srvver').textContent = 'unavailable';
+  $('srvver').title = 'GET /props did not answer (server offline, or the API key in settings, connection is missing or wrong)';
+}
 async function models() {
   let j;
   try { j = await api('/api/models'); } catch (e) {
@@ -2589,6 +2730,7 @@ async function models() {
     return;
   }
   if (offline) { offline = false; status(''); }
+  srvVersion();
   known = j.models;
   listed = true; showOpts(j.options); tint();
   thinkOpts(j.reasoning_effort);
@@ -2732,6 +2874,7 @@ async function stats() {
   const firstStats = !lastStats;
   if (lastStats?.loading && s && !s.loading) models();   // a load ended that the page stopped waiting for
   lastStats = s; sbar(); ctxShow();
+  if (s && !srvVerTried) srvVersion();        // fill the version once the server answers
   if (firstStats) { models(); $('files').sync(); }   // the fit notes need this computer's memory
   const st = $('state');
   if (!s) { [st.textContent, st.className] = ['Offline', 'state']; return; }
