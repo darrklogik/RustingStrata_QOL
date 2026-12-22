@@ -3642,6 +3642,9 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                         let mut v = json!(*g);
                         drop(g);
                         (v["system"], v["uptime_s"]) = (serve::system(), t0.elapsed().as_secs().into());
+                        // Per-GPU + CPU hardware facts (nvidia-smi / sensors / lscpu); empty object when the
+                        // tools are absent, so the page simply shows no GPU/CPU-temperature rows.
+                        v["hardware"] = serve::hardware();
                         return reply(v, "200 OK");
                     }
                     // MCP tools, the sandbox and the stored chats of the page (one guard for all three). Answered here:

@@ -1324,6 +1324,123 @@ pub fn system() -> Value {
     v
 }
 
+/// Run one whitelisted, fixed-argument command and return its stdout, or `None` if it cannot run or times out.
+/// The command and every argument are hard-coded here — no caller input ever reaches `Command` — so this is the
+/// only place the stats path shells out. `timeout` bounds a hung tool so it cannot stall the stats handler.
+#[cfg(target_os = "linux")]
+fn run_fixed(program: &str, args: &[&str], timeout: std::time::Duration) -> Option<String> {
+    let child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    // Bound the wait on a helper thread: std has no built-in command timeout, and a wedged nvidia-smi/sensors
+    // must not block the connection thread that answers GET /api/stats.
+    let started = std::time::Instant::now();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { let out = child.wait_with_output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()); let _ = tx.send(out); });
+    let out = rx.recv_timeout(timeout).ok().flatten()?;
+    if started.elapsed() > timeout { return None; }
+    Some(out)
+}
+
+/// Per-GPU and CPU hardware facts for the server tab, read by shelling out to fixed, whitelisted commands
+/// (Linux only): `nvidia-smi` for GPU memory/utilisation/temperature, `sensors` (lm-sensors) for CPU temperature,
+/// `lscpu` for the CPU brand and core counts. Each is optional: a missing tool or a parse miss simply omits that
+/// field, so the panel degrades gracefully (no GPU -> no GPU rows; no sensors -> no CPU temperature).
+pub fn hardware() -> Value {
+    #[cfg(not(target_os = "linux"))]
+    { return serde_json::json!({}); }
+    #[cfg(target_os = "linux")]
+    {
+        let mut v = serde_json::json!({});
+        let t = std::time::Duration::from_secs(2);
+
+        // GPUs: nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu
+        // --format=csv,noheader,nounits. One CSV line per GPU; nounits gives plain numbers (MiB, percent, C).
+        if let Some(out) = run_fixed("nvidia-smi", &[
+            "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+            "--format=csv,noheader,nounits",
+        ], t) {
+            let gpus: Vec<Value> = out.lines().filter_map(|line| {
+                let f: Vec<&str> = line.split(',').map(|x| x.trim()).collect();
+                if f.len() < 6 { return None; }
+                let num = |x: &str| -> u64 { x.parse().unwrap_or(0) };
+                Some(serde_json::json!({
+                    "index": num(f[0]),
+                    "name": f[1],
+                    "util_pct": num(f[2]),
+                    "mem_used_mib": num(f[3]),
+                    "mem_total_mib": num(f[4]),
+                    "temp_c": num(f[5]),
+                }))
+            }).collect();
+            if !gpus.is_empty() { v["gpus"] = gpus.into(); }
+        }
+
+        // CPU temperature from `sensors -u` (machine-readable). Its layout is:
+        //   coretemp-isa-0000            <- chip header (no indent, not "key: value")
+        //   Adapter: ISA adapter          <- adapter line
+        //   Package id 0:                <- a sensor label (ends with ':')
+        //     temp1_input: 44.000        <- indented "tempN_input: <value>"
+        // We take the first "temp*_input" under a CPU chip (coretemp/k10temp/zenpower), i.e. the package temp.
+        let mut cpu_temp: Option<f64> = None;
+        if let Some(out) = run_fixed("sensors", &["-u"], t) {
+            let mut chip = String::new();
+            'chips: for line in out.lines() {
+                if line.is_empty() { chip.clear(); continue; }
+                if !line.starts_with(char::is_whitespace) {
+                    // A non-indented line: either a chip header ("coretemp-isa-0000") or "Adapter: ...".
+                    chip = line.to_lowercase();
+                    continue;
+                }
+                let l = line.trim();
+                // Indented value lines look like "temp1_input: 44.000".
+                let Some((key, val)) = l.split_once(':') else { continue };
+                let is_input = key.trim().ends_with("_input") || key.trim() == "input";
+                if !is_input { continue; }
+                let is_cpu = chip.contains("coretemp") || chip.contains("k10temp") || chip.contains("zenpower") || chip.contains("cpu");
+                if is_cpu { if let Ok(x) = val.trim().parse::<f64>() { cpu_temp = Some(x); break 'chips; } }
+            }
+        }
+        if cpu_temp.is_none() {
+            // sysfs fallback: any hwmon whose name is a CPU sensor.
+            if let Ok(dirs) = std::fs::read_dir("/sys/class/hwmon") {
+                'outer: for d in dirs.flatten() {
+                    let name = std::fs::read_to_string(d.path().join("name")).unwrap_or_default();
+                    let name = name.trim().to_lowercase();
+                    if !(name.contains("coretemp") || name.contains("k10temp") || name.contains("zenpower") || name.contains("cpu")) { continue; }
+                    if let Ok(entries) = std::fs::read_dir(d.path()) {
+                        for e in entries.flatten() {
+                            let fname = e.file_name().to_string_lossy().into_owned();
+                            if fname.starts_with("temp") && fname.ends_with("_input") {
+                                if let Ok(x) = std::fs::read_to_string(e.path()) {
+                                    if let Ok(millideg) = x.trim().parse::<f64>() { cpu_temp = Some(millideg / 1000.0); break 'outer; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(x) = cpu_temp { v["cpu_temp_c"] = serde_json::json!((x * 10.0).round() / 10.0); }
+
+        // CPU brand + core counts: lscpu "Field:\tvalue" lines.
+        if let Some(out) = run_fixed("lscpu", &[], t) {
+            let field = |key: &str| -> Option<String> {
+                out.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim().to_string()))
+            };
+            if let Some(b) = field("Model name") { v["cpu"] = serde_json::Value::String(b); }
+            if let Some(c) = field("CPU(s)") { v["cpu_cores"] = serde_json::json!(c.parse::<u64>().ok()); }
+            if let Some(c) = field("Thread(s) per core") { v["cpu_threads_per_core"] = serde_json::json!(c.parse::<u64>().ok()); }
+            if let Some(s) = field("Socket(s)") { v["cpu_sockets"] = serde_json::json!(s.parse::<u64>().ok()); }
+        }
+        v
+    }
+}
+
 /// llama.cpp's `POST /tokenize`: `{"content", "add_special", "with_pieces"}` to `{"tokens": [id, ...]}`, or with
 /// pieces `{"tokens": [{"id", "piece"}, ...]}`, a piece being a string, or its bytes when it is not whole UTF-8.
 pub fn tokenize(tok: &crate::tokenizer::Tokenizer, body: &[u8]) -> anyhow::Result<Value> {
