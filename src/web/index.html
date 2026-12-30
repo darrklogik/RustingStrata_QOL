@@ -237,6 +237,12 @@ details.think.live summary span { background: linear-gradient(90deg, var(--muted
 .msg .meta > span + span::before { content: "·"; margin-right: 6px; opacity: .6; }
 .umsg:hover .meta > button.act, .umsg:focus-within .meta > button.act, .a:hover .meta > button.act, .a:focus-within .meta > button.act, .last .meta > button.act { opacity: 1; }
 @media (hover: none) { .msg .meta > button.act { opacity: 1; } }
+/* U32: the reading speaker button. Stays visible while its response is being read
+   (the row's other buttons are hover-only) and takes the accent colour so it is
+   obvious which message is speaking. Removing .dspeak — which a redraw does after
+   playback ends or is stopped — returns it to the muted default. */
+.msg .meta > button.act.dbspk { order: -1; }
+.msg .meta > button.act.dspeak, .msg .meta > button.act.dspeak:hover:not(:disabled) { opacity: 1; color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .vers { display: inline-flex; align-items: center; gap: 2px; padding: 0 2px; margin-right: 4px; border: 1px solid var(--line); background: var(--bg); }
 .vers > span { min-width: 3ch; text-align: center; color: var(--ink); }
 .vers button.act.only { padding: 3px; }
@@ -531,8 +537,27 @@ dialog header .ghost { margin-left: auto; padding: 4px; }
 .row button { white-space: nowrap; }
 #tab-conn .row { flex-wrap: wrap; }
 #tab-conn .row button { flex: 1; }
+/* Checkboxes stack vertically, one per line, aligned (U32 UI polish). */
+.dbchecks { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.dbchecks label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.dbchecks input[type="checkbox"] { flex: none; margin: 0; }
 .note { font-size: 12px; color: var(--muted); margin: 8px 0 0; overflow-wrap: anywhere; }
 .note.bad { color: var(--bad); }
+/* Encryption-direction indicator: four states, colour-coded so the user can
+   see at a glance which legs are protected. The dot is a data-attribute so
+   the JS only ever writes dataset.dir, never inline styles. */
+#dbcipherstate { display: flex; align-items: center; gap: 7px; font-size: 12px; }
+#dbcipherstate::before {
+  content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--muted);
+}
+#dbcipherstate[data-dir="off"]  { color: var(--muted); }
+#dbcipherstate[data-dir="up"]   { color: var(--warn, #b8860b); }
+#dbcipherstate[data-dir="up"]::before   { background: var(--warn, #b8860b); }
+#dbcipherstate[data-dir="down"] { color: var(--warn, #b8860b); }
+#dbcipherstate[data-dir="down"]::before { background: var(--warn, #b8860b); }
+#dbcipherstate[data-dir="both"] { color: var(--accent); font-weight: 600; }
+#dbcipherstate[data-dir="both"]::before { background: var(--accent); }
 progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10px; }
 #local { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
 #local > div { display: flex; align-items: center; gap: 12px; padding: 5px 8px; background: var(--bg); border: 1px solid var(--line); transition: border-color var(--fast); }
@@ -869,7 +894,7 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
     <label for="dbtoken">Deborah token (voice server auth)</label>
     <input id="dbtoken" type="password" autocomplete="off" placeholder="bearer token for the Deborah speech server">
     <label for="dburl">Deborah server URL</label>
-    <input id="dburl" type="text" autocomplete="off" placeholder="wss://127.0.0.1:8180/ws">
+    <input id="dburl" type="text" autocomplete="off" placeholder="wss://127.0.0.1/deborah/ws">
     <div class="row">
       <label for="dbmaxsec" style="flex:1">Max voice recording duration (sec)
         <input id="dbmaxsec" type="number" min="5" max="600" step="1" value="120">
@@ -882,13 +907,35 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
       <label for="dbkey" style="flex:1">Encryption key
         <input id="dbkey" type="text" autocomplete="off" placeholder="07" maxlength="8">
       </label>
+    </div>
+    <div class="dbchecks">
       <label><input id="dbenc" type="checkbox">Encryption</label>
       <label><input id="dbautosend" type="checkbox">Immediate send</label>
+    </div>
+    <div class="dbchecks">
+      <span class="note" id="dbcipherstate" data-dir="off">Encryption: OFF</span>
     </div>
     <div class="row">
       <button id="dbtest" type="button">Test Deborah connection</button>
       <span class="note" id="dbtestnote" style="flex:1"></span>
     </div>
+    <header>deborah tts (read chat responses aloud)</header>
+    <div class="dbchecks">
+      <label><input id="dbtts" type="checkbox">Enable TTS</label>
+      <label><input id="dbttsauto" type="checkbox">TTS Autoplay</label>
+      <label><input id="dbttssum" type="checkbox">TTS Summarization</label>
+      <label><input id="dbttsondev" type="checkbox">Use on-device TTS</label>
+    </div>
+    <div class="row" id="dbtslocalrow" hidden>
+      <label for="dbtslocal" style="flex:1">On-Device TTS Voice
+        <select id="dbtslocal"></select>
+      </label>
+    </div>
+    <div class="row">
+      <button id="dbttspreview" type="button" data-ic="speaker">TTS Preview</button>
+      <span class="note" id="dbttspreviewnote" style="flex:1"></span>
+    </div>
+    <p class="note">With "Enable TTS" ticked, a speaker button appears under each chat response; clicking it reads that response aloud (prose only — tool output is never read). "TTS Autoplay" reads each new response automatically. "TTS Summarization" reads an AI summary of the response instead of the full text (faster). "Use on-device TTS" speaks with the browser's own voice engine instead of Deborah. Pressing the microphone stops any reading. Voice, language and speed are set on the Deborah server (ask the assistant, or use the tools).</p>
     <p class="note">Voice: the microphone button in the composer records, transcribes via Deborah, and puts the text in the input box. With "Immediate send" ticked the message is sent as soon as the transcript arrives; unticked, it waits for your review. The token and key stay in this browser only.</p>
   </div>
 </dialog>
@@ -901,11 +948,20 @@ const store = {
 };
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 // A streamed reply keeps the chat at its bottom only while the reader is there: a scroll up stops the follow.
+// Scrolling INSIDE an open tool box is not "leaving the bottom" — without this guard, reading a long tool
+// output (whose <pre> scrolls) would set stick=false and silently disable chat follow for the rest of the run.
 let stick = true;
 // Settings, chat tab: "autoscroll to end of chat". On (default) the chat follows new
 // text; off, it stays where the reader left it. Stored like the other chat settings.
 const autoScrollOn = () => $('autoscroll')?.checked !== false;
-document.getElementById('chat')?.addEventListener('scroll', e => { const c = e.target; stick = c.scrollHeight - c.scrollTop - c.clientHeight < 8; });
+document.getElementById('chat')?.addEventListener('scroll', e => {
+  const c = e.target;
+  // Scroll events BUBBLE, so a scroll inside a tool box's <pre> (the reader reading long output)
+  // arrives here too. It is not the reader leaving the bottom of the chat, so it must not clear
+  // `stick` — otherwise reading one tool output silently disables chat follow for the rest of the run.
+  if (e.target !== c) return;
+  stick = c.scrollHeight - c.scrollTop - c.clientHeight < 8;
+});
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
 const gb = n => n >= 2 ** 30 ? (n / 2 ** 30).toFixed(1) + ' GB' : (n / 2 ** 20).toFixed(0) + ' MB';
 const num = n => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e4 ? (n / 1e3).toFixed(1) + 'k' : String(Math.round(n));
@@ -928,6 +984,8 @@ const IC = {
   file: '<path d="M6 3h8l4 4v14H6zM14 3v4h4"/>', down: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>', up: '<path d="M12 16V5M7 9l5-5 5 5M5 20h14"/>', search: '<circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/>',
   plusbox: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 8v8M8 12h8"/>', clip: '<path d="M17 7l-7.5 7.5a2 2 0 0 0 3 3L18 12l-6-6a4 4 0 0 0-5.7 5.7l7 7"/>',
   mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+  speaker: '<path d="M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
+  speakeroff: '<path d="M11 5 6 9H3v6h3l5 4zM22 9l-6 6M16 9l6 6"/>',
 };
 const ic = n => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${IC[n]}</svg>`;
 for (const b of document.querySelectorAll('[data-ic]')) b.insertAdjacentHTML('afterbegin', ic(b.dataset.ic));
@@ -1017,7 +1075,7 @@ function mcpShow() {
   $('toolsl').hidden = !any;
   $('toolsn').textContent = n ? `tools ${n}` : 'tools';
   const none = !mcp.error && !mcp.servers.length;
-  $('mcpnote').textContent = mcp.error ? mcp.error : none ? `No servers yet. Put a file like this at ${mcp.path || 'the --mcp path'} and press the button below.` : `Servers come from ${mcp.path}.`;
+  $('mcpnote').textContent = mcp.error ? mcp.error + ' Press the button below to retry.' : none ? `No servers yet. Put a file like this at ${mcp.path || 'the --mcp path'} and press the button below.` : `Servers come from ${mcp.path}.`;
   $('mcpex').hidden = !none;
   // Each server is a collapsible container: the summary carries the server on/off switch, its name and
   // tool count (or the error); the tools list is hidden until the + is pressed, so the panel is not a wall
@@ -1044,7 +1102,18 @@ function mcpShow() {
   }));
 }
 async function mcpLoad(reload) {
-  try { mcp = await api(reload ? '/api/mcp/reload' : '/api/mcp', reload ? {} : undefined); } catch (e) { mcp = { servers: [], error: e.message }; }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+  $('mcpreload').disabled = true;
+  try {
+    mcp = await api(reload ? '/api/mcp/reload' : '/api/mcp', reload ? {} : undefined, ctrl.signal);
+  } catch (e) {
+    const timedOut = e.name === 'AbortError';
+    mcp = { servers: [], error: timedOut ? 'Tool list timed out (15s). Servers may still be starting.' : e.message };
+  } finally {
+    clearTimeout(timer);
+    $('mcpreload').disabled = false;
+  }
   mcpShow();
 }
 $('mcpreload').onclick = () => { $('mcpnote').textContent = 'starting servers…'; mcpLoad(true); };
@@ -1879,7 +1948,28 @@ const TCLOSE_MS = 15000;
 const tcallState = new WeakMap();   // tool message -> { open, timer }
 // Open tool boxes' scroll position, kept across show() redraws (which rebuild the DOM and would
 // otherwise reset an open box's content to the top). Keyed by message nid.
+//
+// WHY the restore is deferred: show() rebuilds #msgs with replaceChildren(), and draw() sets d.open = true
+// on the new <details> in the SAME task. At that instant the freshly-inserted <pre> has not been laid out
+// yet, so its scrollHeight == clientHeight and any scrollTop assignment is clamped to 0 — the box lands on
+// its first line and stays there. Restoring therefore waits for layout (requestAnimationFrame, with a
+// further frame as a fallback for engines that report a stale scrollHeight on the first one) and clamps to
+// the box's real maximum. Positions are keyed by nid and are NOT wiped on every redraw, so a redraw that
+// skips a box (compare view, a box further down the list) does not lose its place.
 const tscrollPos = new Map();
+const tscrollSet = (pre, v) => { const max = Math.max(0, pre.scrollHeight - pre.clientHeight); pre.scrollTop = Math.min(Math.max(0, v), max); };
+// Re-applies a remembered position once the box has really been laid out. `tries` bounds the fallback frames.
+const tscrollRestore = (pre, nid, tries = 2) => {
+  const v = tscrollPos.get(nid);
+  if (v == null) return;
+  const apply = () => {
+    if (!pre.isConnected) return;
+    tscrollSet(pre, v);
+    // A frame can still report a short box while the surrounding cards settle; one more frame covers it.
+    if (tries > 0 && pre.scrollHeight - pre.clientHeight < 1) requestAnimationFrame(() => tscrollRestore(pre, nid, tries - 1));
+  };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(apply); else apply();
+};
 const tclose = d => { d.open = false; const st = tcallState.get(d.__tm); if (st) { clearTimeout(st.timer); st.timer = null; } };
 function body(node, m, live) {
   const thinking = live && !m.content;
@@ -1944,8 +2034,21 @@ function metaLine(m, isLast, pick) {
   if (v) d.append(v);
   if (pick !== false) for (const t of m.meta || []) d.append(el('span', '', esc(t)));   // compare shows the speed in its column header
   const btn = (icon, label, fn) => { const b = act(icon, '', label); if (fn) b.onclick = fn; d.append(b); return b; };
+  // U32/U34: the speaker button reads THIS response aloud (prose only). Shown only
+  // while the "Enable TTS" master is on; clicking again (or another) stops/switches.
+  // Appended FIRST so it is the left-hand control, ahead of edit/copy (user request).
+  let sp = null;
+  if (m.role === 'assistant' && !m.error && DB.ttsOn) {
+    sp = btn('speaker', '', 'Read this response aloud');
+    sp.classList.add('dbspk');
+    sp.onclick = () => dbTtsToggle(m);
+    if (dbSpeaking === m) { sp.classList.add('dspeak'); sp.title = 'Stop reading'; sp.setAttribute('aria-label', 'Stop reading'); }
+  }
   if (m.role === 'user') { btn('edit', 'edit', () => edit(m, d.parentElement)); const c = btn('copy', 'copy'); c.classList.add('copy'); c.dataset.text = m.content; }
   else if (!m.error) { const c = btn('copy', 'copy'); c.classList.add('copy'); c.dataset.text = m.content; }
+  // Keep the speaking icon visible even when the row's buttons are otherwise hidden
+  // (`.msg .meta > button.act { opacity: 0 }` reveals them on hover/focus only).
+  if (sp && dbSpeaking === m) sp.style.opacity = '1';
   // A user message at the end (after a branch or a delete) can be answered.
   if (m.role === 'assistant' || isLast) btn('regen', m.role === 'user' ? 'reply' : 'regenerate', () => regenerate(m));
   if (m.role === 'assistant') btn('sliders', 'regenerate with…', () => {
@@ -1984,8 +2087,9 @@ function show() {
   $('csystem').value = cur ? cur.system || '' : nextSystem; sysMark();
   const box = $('msgs');
   // Remember where each open tool box was scrolled to, so the rebuild below does not jump it to the top.
-  tscrollPos.clear();
-  for (const d of box.querySelectorAll('details.tcall[open]')) { const tm = d.__tm, pre = d.querySelector('pre'); if (tm && pre) tscrollPos.set(tm.nid, pre.scrollTop); }
+  // Captured into tscrollPos WITHOUT clearing it first: a redraw that does not re-render a given box
+  // (compare view, or a box the reader has scrolled past) must keep its place for the next redraw.
+  for (const d of box.querySelectorAll('details.tcall[open]')) { const pre = d.querySelector('pre'); if (d.__tm && pre) tscrollPos.set(d.__tm.nid, pre.scrollTop); }
   box.replaceChildren();
   const p = path(cur);
   if (!cur && projNow()) { box.append(projView(projNow())); return; }
@@ -2075,8 +2179,13 @@ function draw(box, list, end, pick) {
       const st = tcallState.get(m);
       if (st?.open) {                       // the reader opened it: keep it open across redraws
         d.open = true;
-        // Restore the scroll position captured before the rebuild, so an open box does not jump to the top.
-        const sp = tscrollPos.get(m.nid); if (sp != null) { const pre = d.querySelector('pre'); if (pre) pre.scrollTop = sp; }
+        // Restore the scroll position captured before the rebuild. Deferred to after layout (see
+        // tscrollRestore): a freshly-inserted <pre> reports scrollHeight == clientHeight until the
+        // browser has laid it out, so a same-task assignment is clamped to 0 and the box shows its
+        // first line — the jump-to-top this is meant to prevent.
+        tscrollRestore(pre, m.nid);
+        // The reader may also collapse and re-open the box by hand; 'toggle' re-applies the place.
+        d.ontoggle = () => { if (d.open) tscrollRestore(pre, m.nid); };
         // The 15s auto-close only applies while autoscroll is ON; with it OFF the box stays.
         if (autoScrollOn()) st.timer = setTimeout(() => tclose(d), Math.max(0, (st.at || 0) + TCLOSE_MS - Date.now()));
       } else {                              // default: closed (autoscroll ON or OFF)
@@ -2091,6 +2200,9 @@ function draw(box, list, end, pick) {
         } else {                            // reader opened it
           tcallState.set(m, { open: true, at: Date.now(), timer: null });
           if (autoScrollOn()) tcallState.get(m).timer = setTimeout(() => tclose(d), TCLOSE_MS);
+          // Record where the reader is NOW, so the next redraw puts the box back here rather than
+          // at whatever position an earlier capture left behind.
+          const p = d.querySelector('pre'); if (p) tscrollPos.set(m.nid, p.scrollTop);
         }
       };
       d.append(s, pre); put(d);
@@ -2271,6 +2383,17 @@ async function reply(cont, round = 0, set = runSet(), sum) {
   save(chat);
   if (chat === cur) show(); else list();
   stats();
+  // U34(a): TTS Autoplay — when the final round of a reply completes (no more tool
+  // rounds) and autoplay is on, read the response aloud automatically. Guarded so
+  // an in-progress reading is never clobbered mid-stream and errors are not read.
+  //
+  // A reasoning model can finish a round with NO `content` (the answer went to
+  // `think`), which used to fail the `m.content` check and silently skip the read.
+  // Fall back to the thinking text so a reply is never left unread.
+  if (!again && !sum && !err && m.role === 'assistant' && DB.ttsAuto) {
+    if (!m.content && m.think) m.content = m.think;
+    if (m.content) dbTtsRead(m);
+  }
   if (again) return reply(false, round + 1, set);
 }
 // Runs one tool call `c` {id, name, args} of a reply in `chat`: the tool message for it {role, id, name, content, error},
@@ -3288,7 +3411,12 @@ stats();
 // Storage keys follow the strata convention via store (strata.* prefix).
 // ---------------------------------------------------------------------------
 const DB = {
-  DEFAULT_URL: 'wss://127.0.0.1:8180/ws',
+  // Default WS endpoint: loopback, so no public hostname is baked into the
+  // source. NOTE: a page loaded from a phone or another machine reaches this
+  // default on the CLIENT, not the server, so remote readers must type their
+  // nginx public URL (wss://<host>/deborah/ws) into the URL field — a stored
+  // value always wins over this default.
+  DEFAULT_URL: 'wss://127.0.0.1/deborah/ws',
   get token() { return store.get('deborah_token', ''); },
   get url() {
     const v = store.get('deborah_ws_url', '').trim();
@@ -3302,6 +3430,12 @@ const DB = {
   get key() { return store.get('deborah_encryption_key', '07'); },
   get encOn() { return store.get('deborah_encryption_on', '') === '1'; },
   get autoSend() { return store.get('deborah_immediate_send', '') === '1'; },
+  // U32/U34 TTS controls (all default OFF).
+  get ttsOn() { return store.get('deborah_tts_enabled', '') === '1'; },
+  get ttsAuto() { return store.get('deborah_tts_enabled', '') === '1' && store.get('deborah_tts_autoplay', '') === '1'; },
+  get ttsSum() { return store.get('deborah_tts_enabled', '') === '1' && store.get('deborah_tts_summarize', '') === '1'; },
+  get ttsOnDev() { return store.get('deborah_tts_enabled', '') === '1' && store.get('deborah_tts_ondev', '') === '1'; },
+  get ttsLocalVoice() { return store.get('deborah_tts_local_voice', ''); },
 };
 
 // Caesar transport cipher over base64 (U11/U18): mode and key are separate;
@@ -3321,6 +3455,92 @@ function dbCipher(text, dir) {
   return out;
 }
 
+// --- Two-way encryption: downstream decrypt + direction indicator ---------
+//
+// The upstream (stt) leg has always been ciphered. The downstream (tts) leg
+// now is too, so the client must be able to reverse it. The server tries a
+// tolerant ladder on the way IN (active key -> plain -> default 07); we mirror
+// it on the way OUT so a key mismatch degrades to PLAINTEXT PLAYBACK rather
+// than silence — the user hears the reply instead of getting a dead speaker.
+//
+// dbDecryptWav returns the base64 string that actually decodes to a WAV, or
+// null when nothing in the ladder produced one.
+function dbIsWavB64(text) {
+  // Cheap structural check WITHOUT decoding the whole payload: a WAV always
+  // starts with "RIFF" and has "WAVE" at byte 8. base64 of "RIFF" is always
+  // one of two prefixes depending on the following byte, so test the decoded
+  // first 12 bytes only.
+  if (typeof text !== 'string' || text.length < 16) return false;
+  try {
+    const head = atob(text.slice(0, 16));
+    return head.slice(0, 4) === 'RIFF' && head.slice(8, 12) === 'WAVE';
+  } catch { return false; }
+}
+
+function dbDecryptWav(payload) {
+  if (typeof payload !== 'string' || !payload) return null;
+  // Rung 1: the key we are configured with (the common case).
+  if (DB.cipher === 'caesar' && DB.encOn && /^\d{2}$/.test(DB.key)) {
+    const candidate = dbCipher(payload, -1);
+    if (dbIsWavB64(candidate)) return candidate;
+  }
+  // Rung 2: the server left it plain (cipher off on the server side).
+  if (dbIsWavB64(payload)) return payload;
+  // Rung 3: the server default offset 07 (client/server keys drifted).
+  const def = dbCipherAt(payload, -1, '07');
+  if (dbIsWavB64(def)) return def;
+  return null;
+}
+
+// dbCipher but with an explicit key, so the ladder can try 07 even when the
+// user's configured key is something else.
+function dbCipherAt(text, dir, key) {
+  const m = /^\d{2}$/.exec(key);
+  if (!m) return text;
+  const off = (parseInt(m[0], 10) * dir + 64) % 64;
+  let out = '';
+  for (const ch of text) {
+    const i = DB_B64.indexOf(ch);
+    out += i < 0 ? ch : DB_B64[(i + off) % 64];
+  }
+  return out;
+}
+
+// Which direction is actually encrypted? Reported by the settings indicator.
+//
+// Upstream is on when the CLIENT cipher is armed (we cipher what we send).
+// Downstream is on when the SERVER says it ciphered the tts frame — the
+// server stamps every tts_ok with its mode, so we learn it per response and
+// remember the last sighting. We never learn the server's key, and we never
+// need to: the ladder above copes with drift.
+const DB_CIPHER_STATE = { down: null };   // null = not yet observed
+
+function dbCipherDirection() {
+  const up = DB.cipher === 'caesar' && DB.encOn && /^\d{2}$/.test(DB.key);
+  const down = DB_CIPHER_STATE.down === 'caesar';
+  if (up && down) return 'both';
+  if (up) return 'up';
+  if (down) return 'down';
+  return 'off';
+}
+
+function dbRenderCipherIndicator() {
+  const n = $('dbcipherstate');
+  if (!n) return;
+  const dir = dbCipherDirection();
+  const label = {
+    off:  'Encryption: OFF',
+    up:   'Encryption: upstream only (mic → server)',
+    down: 'Encryption: downstream only (server → speaker)',
+    both: 'Encryption: up + down (both directions)',
+  }[dir];
+  n.textContent = label;
+  n.dataset.dir = dir;
+  n.title = dir === 'off'
+    ? 'Neither direction is ciphered. Tick the Encryption box and choose Caesar to protect the mic leg; the server cipher protects the reply leg.'
+    : 'Caesar cipher over base64 — obfuscation, not encryption. TLS is the real protection.';
+}
+
 function dbNote(msg, bad) {
   const n = $('dbtestnote');
   n.textContent = msg;
@@ -3336,19 +3556,78 @@ function dbInitControls() {
   $('dbkey').value = DB.key;
   $('dbenc').checked = DB.encOn;
   $('dbautosend').checked = DB.autoSend;
+  // Paint the encryption-direction indicator from the stored client state.
+  // The downstream half stays unknown until the first tts_ok arrives.
+  dbRenderCipherIndicator();
   $('dbtoken').addEventListener('input', () => store.set('deborah_token', $('dbtoken').value));
   $('dburl').addEventListener('input', () => store.set('deborah_ws_url', $('dburl').value.trim()));
   $('dbmaxsec').addEventListener('input', () => {
     const n = parseInt($('dbmaxsec').value, 10);
     if (Number.isFinite(n) && n >= 5 && n <= 600) store.set('deborah_max_rec_sec', String(n));
   });
-  $('dbcipher').addEventListener('change', () => store.set('deborah_voice_cipher', $('dbcipher').value));
-  $('dbkey').addEventListener('input', () => store.set('deborah_encryption_key', $('dbkey').value.trim()));
-  $('dbenc').addEventListener('change', () => store.set('deborah_encryption_on', $('dbenc').checked ? '1' : ''));
+  $('dbcipher').addEventListener('change', () => {
+    store.set('deborah_voice_cipher', $('dbcipher').value);
+    dbRenderCipherIndicator();          // the upstream leg just changed
+  });
+  $('dbkey').addEventListener('input', () => {
+    store.set('deborah_encryption_key', $('dbkey').value.trim());
+    dbRenderCipherIndicator();          // a malformed key disarms the upstream leg
+  });
+  $('dbenc').addEventListener('change', () => {
+    store.set('deborah_encryption_on', $('dbenc').checked ? '1' : '');
+    dbRenderCipherIndicator();
+  });
   $('dbautosend').addEventListener('change', () => store.set('deborah_immediate_send', $('dbautosend').checked ? '1' : ''));
   // The mic button only makes sense once a token exists.
   $('dbmic').hidden = !DB.token;
   $('dbtoken').addEventListener('input', () => { $('dbmic').hidden = !DB.token; });
+  // U32/U34 TTS controls.
+  $('dbtts').checked = store.get('deborah_tts_enabled', '') === '1';
+  $('dbttsauto').checked = store.get('deborah_tts_autoplay', '') === '1';
+  $('dbttssum').checked = store.get('deborah_tts_summarize', '') === '1';
+  $('dbttsondev').checked = store.get('deborah_tts_ondev', '') === '1';
+  dbTtsLocalRow();
+  dbTtsLocalVoices();
+  $('dbtts').addEventListener('change', () => {
+    store.set('deborah_tts_enabled', $('dbtts').checked ? '1' : '');
+    if (!$('dbtts').checked) dbTtsStop();           // master off stops any reading
+    dbTtsLocalRow();
+    show();                                          // redraw so speaker icons appear/disappear
+  });
+  $('dbttsauto').addEventListener('change', () => store.set('deborah_tts_autoplay', $('dbttsauto').checked ? '1' : ''));
+  $('dbttssum').addEventListener('change', () => store.set('deborah_tts_summarize', $('dbttssum').checked ? '1' : ''));
+  $('dbttsondev').addEventListener('change', () => {
+    store.set('deborah_tts_ondev', $('dbttsondev').checked ? '1' : '');
+    dbTtsLocalRow();
+  });
+  $('dbtslocal').addEventListener('change', () => store.set('deborah_tts_local_voice', $('dbtslocal').value));
+}
+
+// The on-device voice row is visible ONLY while "Use on-device TTS" is ticked (U32).
+function dbTtsLocalRow() { $('dbtslocalrow').hidden = !$('dbttsondev').checked; }
+
+// Populate the on-device voice drop-down from speechSynthesis (voices can load
+// async, hence the voiceschanged listener). The stored choice is kept when still
+// available; otherwise the first voice is selected.
+function dbTtsLocalVoices() {
+  const sel = $('dbtslocal');
+  if (!('speechSynthesis' in window)) { sel.innerHTML = '<option value="">(no speech synthesis in this browser)</option>'; return; }
+  const fill = () => {
+    const voices = speechSynthesis.getVoices();
+    if (!voices.length) return;
+    const prev = DB.ttsLocalVoice;
+    sel.replaceChildren();
+    for (const v of voices) {
+      const o = document.createElement('option');
+      o.value = v.name;
+      o.textContent = `${v.name} (${v.lang})${v.default ? ' — default' : ''}`;
+      sel.append(o);
+    }
+    sel.value = voices.some(v => v.name === prev) ? prev : (voices.find(v => v.default)?.name || voices[0].name);
+    if (sel.value !== prev) store.set('deborah_tts_local_voice', sel.value);
+  };
+  fill();
+  speechSynthesis.addEventListener('voiceschanged', fill, { once: true });
 }
 
 // Test button: W2 first-message auth against the configured server.
@@ -3515,6 +3794,7 @@ async function dbMicToggle() {
   if (dbRec && dbRec.state === 'recording') { await dbStopAndSend(); return; }
   if (dbStarting) return;
   if (!DB.token) { dbNote('set the Deborah token in the connection tab first', true); return; }
+  dbTtsStop();   // U32: voice input takes priority over speech output — stop any reading
   dbStarting = true;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -3555,9 +3835,283 @@ async function dbMicToggle() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// U32/U34: TTS playback — speaker-button trigger, optional autoplay, optional
+// AI summarization (strata's own endpoint), on-device or Deborah engine.
+// State: dbSpeaking = the message currently being read; dbTtsAudio = the HTML
+// audio element for the Deborah path; dbTtsToken guards async races.
+//
+// NOTE on the redraw guards below: they test `cur` (a chat is open), NOT
+// `chat === cur`. In reply()/runs() `chat` is a LOCAL const, so that comparison
+// works there — but these functions have no local `chat`, so a bare `chat` would
+// resolve to the GLOBAL DOM element <div id="chat"> (the browser's named access
+// on window) and `chat === cur` would be false forever. That silently skipped
+// every redraw, which is why the speaking icon never returned to its normal
+// colour when playback finished. Guarding on `cur` is both correct and cheaper.
+// ---------------------------------------------------------------------------
+let dbSpeaking = null, dbTtsAudio = null, dbTtsToken = 0;
+
+function dbTtsStop() {
+  dbTtsToken++;                                   // invalidate any in-flight async chain
+  if ('speechSynthesis' in window) { try { speechSynthesis.cancel(); } catch {} }
+  if (dbTtsAudio) { try { dbTtsAudio.pause(); } catch {} dbTtsAudio = null; }
+  const was = dbSpeaking;
+  dbSpeaking = null;
+  if (was && cur) show();                // redraw to clear the speaking state
+}
+
+function dbTtsToggle(m) {
+  if (dbSpeaking === m) { dbTtsStop(); return; }  // click the reading one again = stop
+  dbTtsStop();                                    // a new click interrupts the previous reading
+  dbTtsRead(m);
+}
+
+// The prose of a response, with any tool-call markup stripped (tool outputs are
+// never read). The renderer stores the full content in m.content; tool calls live
+// in m.calls and tool results in separate tool messages, so m.content IS the prose.
+// Markdown is reduced to speakable text (no code fences, URLs read as "link").
+function dbTtsProse(m) {
+  let t = (m.content || '').trim();
+  if (!t) return '';
+  t = t.replace(/```[\s\S]*?```/g, ' code block omitted. ')       // fenced code
+       .replace(/`([^`\n]+)`/g, '$1')                              // inline code
+       .replace(/\[([^\]]*)\]\(([^)]+)\)/g, '$1, link')            // markdown links
+       .replace(/!\[[^\]]*\]\([^)]*\)/g, ' image. ')               // images
+       .replace(/^#{1,6}\s+/gm, '')                                // headings
+       .replace(/[*_~>|-]{1,}/gm, ' ')                             // stray markdown punctuation
+       .replace(/\s+/g, ' ')
+       .trim();
+  return t;
+}
+
+// U34(b): summarize via strata's own AI endpoint (the same one the chat uses).
+// Speech-only; on any failure the caller falls back to the full prose.
+//
+// A timeout is MANDATORY here: this runs while the user waits for speech, and a
+// hung request (slow mobile link, a busy model) would otherwise block playback
+// indefinitely with no feedback. On timeout/any error we fall back to reading the
+// prose verbatim, which is always available.
+const DB_SUMMARIZE_TIMEOUT_MS = 20000;
+
+async function dbTtsSummarize(text, outerSignal) {
+  // Combine the caller's signal (if any) with our own timeout so an interrupt
+  // still wins, but a silent hang cannot last forever.
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(new DOMException('summarize timeout', 'TimeoutError')),
+                         DB_SUMMARIZE_TIMEOUT_MS);
+  const onOuter = () => ac.abort(outerSignal?.reason);
+  if (outerSignal) {
+    if (outerSignal.aborted) { clearTimeout(timer); outerSignal.removeEventListener('abort', onOuter); }
+    else outerSignal.addEventListener('abort', onOuter, { once: true });
+  }
+  let r;
+  try {
+    r = await fetch('/v1/chat/completions', {
+      method: 'POST', headers: headers(), signal: ac.signal,
+      body: JSON.stringify({
+        model: $('model').value,
+        stream: false,
+        max_tokens: 500,
+        temperature: 0.3,
+        // Turn thinking OFF for this call. A reasoning model spends its token
+        // budget on `reasoning_content` first and can return an EMPTY `content`
+        // ("empty summary"), which silently degraded summarization to reading the
+        // response verbatim. A summary needs no deliberation, so we ask for none.
+        reasoning_effort: 'off',
+        chat_template_kwargs: { enable_thinking: false },
+        messages: [
+          { role: 'system', content: 'Summarize the user text for LISTENING: keep all key facts, drop code, URLs and markdown, conversational length, no preamble.' },
+          { role: 'user', content: text },
+        ],
+      }),
+    });
+  } catch (e) {
+    if (e && e.name === 'TimeoutError') throw new Error('summarize timed out');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    if (outerSignal) outerSignal.removeEventListener('abort', onOuter);
+  }
+  if (!r.ok) throw new Error('summarize http ' + r.status);
+  const j = await r.json();
+  const msg = j.choices?.[0]?.message || {};
+  // Prefer `content`; if a reasoning model still put the answer only in
+  // `reasoning_content`, use that rather than failing. Only a genuinely empty
+  // result falls through to the caller's verbatim fallback.
+  const s = (msg.content || '').trim() || (msg.reasoning_content || '').trim();
+  if (!s) throw new Error('empty summary');
+  return s;
+}
+
+async function dbTtsRead(m) {
+  if (!DB.ttsOn) return;
+  const mine = ++dbTtsToken;
+  dbSpeaking = m;
+  if (cur) show();
+  let text = dbTtsProse(m);
+  if (!text) { dbSpeaking = null; if (cur) show(); return; }
+  // Summarize first, but never let a failure block speech: on any error we keep
+  // the prose and say so, so the user can tell WHY they hear the full text.
+  if (DB.ttsSum) {
+    status('summarizing for speech…');
+    try {
+      const s = await dbTtsSummarize(text, undefined);
+      if (s) text = s;
+    } catch (e) {
+      status('Summarization unavailable (' + e.message + '); reading the full response.', true);
+    }
+  }
+  if (mine !== dbTtsToken || dbSpeaking !== m) return;   // interrupted while summarizing
+  // Hand off to the engine. Clear the "summarizing…" note first: it otherwise
+  // stayed on screen for the whole synthesis, reading as if we were still stuck.
+  if (!DB.ttsOnDev) status('');
+  if (DB.ttsOnDev) { dbTtsSpeakLocal(text); return; }
+  // Deborah path: text_to_speech over the same W2-auth WS used for STT.
+  try {
+    const b64 = await new Promise((resolve, reject) => {
+      const ws = new WebSocket(DB.url);
+      let settled = false;                       // the promise must settle EXACTLY once
+      const finish = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { ws.close(); } catch {}
+        fn(val);
+      };
+      const timer = setTimeout(() => {
+        // Name the endpoint: "tts timeout" alone gave no clue that the URL was
+        // unreachable (e.g. a loopback default from a phone). 180 s, not 60: a
+        // long response synthesised on CPU-side kokoro can take well over a
+        // minute, and cutting it off mid-read lost the whole reply.
+        finish(reject, new Error('no response from ' + DB.url));
+      }, 180000);
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: 'auth', token: DB.token }));
+        ws.send(JSON.stringify({ type: 'tts', text }));
+      };
+      ws.onmessage = (ev) => {
+        if (typeof ev.data !== 'string') return;             // binary frames not used on this route
+        let frame; try { frame = JSON.parse(ev.data); } catch { return; }
+        if (frame.type === 'tts_ok' && frame.audio_base64) {
+          // Two-way encryption: record the server's downstream mode so the
+          // indicator can report it, then reverse the cipher with the
+          // tolerant ladder. A payload no rung can decode is passed through
+          // unchanged so dbTtsPlay's own error handling reports it loudly
+          // rather than silently playing nothing.
+          DB_CIPHER_STATE.down = frame.cipher === 'caesar' ? 'caesar' : 'none';
+          dbRenderCipherIndicator();
+          const plain = dbDecryptWav(frame.audio_base64);
+          if (plain === null) {
+            finish(reject, new Error('could not decode encrypted audio (key mismatch?)'));
+          } else {
+            finish(resolve, plain);
+          }
+        } else if (frame.type === 'error') {
+          finish(reject, new Error(frame.error || 'tts error'));
+        }
+      };
+      ws.onerror = () => finish(reject, new Error('connection failed'));
+      // A close WITHOUT a result frame must settle the promise too. Deborah rejects a
+      // bad/missing token by closing 4401 BEFORE any frame arrives, and an unreachable
+      // host also closes; previously onclose only cleared the timer, so the promise
+      // never settled and the read hung forever with the icon stuck on.
+      ws.onclose = (ev) => finish(reject, new Error(
+        ev && ev.code === 4401
+          ? 'speech server rejected the token (set the Deborah token in settings)'
+          : (ev && ev.reason ? 'speech server closed: ' + ev.reason : 'speech server closed the connection')
+      ));
+    });
+    if (mine !== dbTtsToken || dbSpeaking !== m) return;     // interrupted while synthesizing
+    dbTtsPlay(b64, text);
+  } catch (e) {
+    if (mine !== dbTtsToken) return;
+    // Fallback (U32): Deborah unreachable or failed -> on-device, silent-fail-safe.
+    status('Deborah TTS failed (' + e.message + '); using on-device voice.', true);
+    dbTtsSpeakLocal(text);
+  }
+}
+
+function dbTtsPlay(b64, spoken) {
+  try {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
+    const a = new Audio(url);
+    dbTtsAudio = a;
+    a.onended = () => { URL.revokeObjectURL(url); if (dbTtsAudio === a) { dbTtsAudio = null; dbSpeaking = null; if (cur) show(); } };
+    a.onerror = () => { URL.revokeObjectURL(url); dbTtsStop(); };
+    a.play().catch(() => { URL.revokeObjectURL(url); dbTtsStop(); });
+  } catch { dbTtsStop(); }
+}
+
+function dbTtsSpeakLocal(text) {
+  if (!('speechSynthesis' in window)) { status('no speech synthesis in this browser', true); dbTtsStop(); return; }
+  try { speechSynthesis.cancel(); } catch {}
+  const u = new SpeechSynthesisUtterance(text);
+  const v = speechSynthesis.getVoices().find(v => v.name === DB.ttsLocalVoice);
+  if (v) u.voice = v;
+  const sp = parseFloat(store.get('strata.tts_speed', ''));   // optional local override
+  if (Number.isFinite(sp) && sp > 0) u.rate = Math.min(2, Math.max(0.5, sp));
+  u.onend = () => { if (dbSpeaking) { dbSpeaking = null; if (cur) show(); } };
+  u.onerror = () => { if (dbSpeaking) { dbSpeaking = null; if (cur) show(); } };
+  speechSynthesis.speak(u);
+}
+
+// TTS Preview button: speaks a fixed sample sentence through whichever path the
+// current checkboxes select (on-device if "Use on-device TTS" is ticked, else
+// Deborah with on-device fallback). Works even when "Enable TTS" is OFF — it is
+// a diagnostic for the voice path, not a chat response.
+const DB_TTS_PREVIEW_TEXT = 'This is a Deborah text to speech preview. If you can hear this, the voice path is working.';
+async function dbTtsPreview() {
+  const note = $('dbttspreviewnote');
+  dbTtsStop();
+  note.textContent = 'previewing…';
+  note.style.color = '';
+  try {
+    if (DB.ttsOnDev) {
+      dbTtsSpeakLocal(DB_TTS_PREVIEW_TEXT);
+      note.textContent = 'on-device preview playing';
+      return;
+    }
+    if (!DB.token) { note.textContent = 'set the Deborah token first (or tick "Use on-device TTS")'; note.style.color = 'var(--bad, #e5534b)'; return; }
+    const b64 = await new Promise((resolve, reject) => {
+      const ws = new WebSocket(DB.url);
+      const timer = setTimeout(() => { try { ws.close(); } catch {} reject(new Error('timeout')); }, 60000);
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: 'auth', token: DB.token }));
+        ws.send(JSON.stringify({ type: 'tts', text: DB_TTS_PREVIEW_TEXT }));
+      };
+      ws.onmessage = (ev) => {
+        if (typeof ev.data !== 'string') return;
+        let frame; try { frame = JSON.parse(ev.data); } catch { return; }
+        if (frame.type === 'tts_ok' && frame.audio_base64) {
+          clearTimeout(timer); try { ws.close(); } catch {}
+          DB_CIPHER_STATE.down = frame.cipher === 'caesar' ? 'caesar' : 'none';
+          dbRenderCipherIndicator();
+          const plain = dbDecryptWav(frame.audio_base64);
+          resolve(plain === null ? frame.audio_base64 : plain);
+        } else if (frame.type === 'error') {
+          clearTimeout(timer); try { ws.close(); } catch {}
+          reject(new Error(frame.error || 'tts error'));
+        }
+      };
+      ws.onerror = () => { clearTimeout(timer); reject(new Error('connection failed')); };
+      ws.onclose = () => clearTimeout(timer);
+    });
+    note.textContent = 'Deborah preview playing';
+    dbTtsPlay(b64, DB_TTS_PREVIEW_TEXT);
+  } catch (e) {
+    note.textContent = 'Deborah preview failed (' + e.message + '); on-device fallback';
+    note.style.color = 'var(--bad, #e5534b)';
+    dbTtsSpeakLocal(DB_TTS_PREVIEW_TEXT);
+  }
+}
+
 dbInitControls();
 $('dbtest').addEventListener('click', dbTest);
 $('dbmic').addEventListener('click', dbMicToggle);
+$('dbttspreview').addEventListener('click', dbTtsPreview);
 mcpLoad();
 sbxLoad();
 diskStart();

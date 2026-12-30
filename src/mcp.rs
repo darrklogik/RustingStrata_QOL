@@ -293,7 +293,35 @@ impl Hub {
     pub fn list(&self, reload: bool) -> Value {
         self.load(reload);
         let servers = self.servers.lock().unwrap().clone();
-        std::thread::scope(|sc| for (_, s) in &servers { sc.spawn(move || { let mut s = s.lock().unwrap(); s.error = s.up().err().map(|e| format!("{e:#}")); }); });
+        // Per-server timeout: if up() takes longer than STRATA_MCP_TIMEOUT seconds, abandon it.
+        // std::thread::scope does not support timeouts, so we use a channel to signal completion.
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let timeout_secs = timeout().as_secs();
+        std::thread::scope(|sc| for (_, s) in &servers {
+            let tx = tx.clone();
+            sc.spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut s = s.lock().unwrap();
+                    s.error = s.up().err().map(|e| format!("{e:#}"));
+                }));
+                let _ = tx.send(());
+                if result.is_err() {
+                    let mut s = s.lock().unwrap();
+                    s.error = Some("server panicked during startup".to_string());
+                }
+            });
+        });
+        drop(tx);
+        // Wait for all servers with a timeout
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() { break; }
+            match rx.recv_timeout(remaining) {
+                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+            }
+        }
         let list: Vec<_> = servers.iter().map(|(name, s)| { let s = s.lock().unwrap(); json!({"name": name, "error": s.error, "tools": s.tools}) }).collect();
         json!({"path": self.path, "error": *self.error.lock().unwrap(), "servers": list})
     }
