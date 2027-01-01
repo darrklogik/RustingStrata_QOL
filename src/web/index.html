@@ -3175,7 +3175,7 @@ $('tint').value = store.get('tint', 'auto'); $('tint').sync(); tint();
 $('tint').onchange = () => { store.set('tint', $('tint').value); tint(); };
 // The webclient version, separate from the rustingstrata binary version.
 // Update this when making changes to the web interface.
-const WEBCLIENT_VERSION = '0.4.16';
+const WEBCLIENT_VERSION = '0.4.18';
 
 // The server's version, from GET /props (build_info: "rustingstrata X.Y.Z"). Best effort:
 // shown in the server panel's Version line; left as "–" when the server does not answer.
