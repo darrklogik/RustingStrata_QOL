@@ -769,6 +769,7 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
   <section>
     <h3>Version</h3>
     <div class="name" id="srvver">–</div>
+    <div class="name" id="webclientver">–</div>
   </section>
 </div>
 </aside>
@@ -2281,6 +2282,12 @@ async function reply(cont, round = 0, set = runSet(), sum) {
   const m = cont ? path(chat).at(-1) : { role: 'assistant', content: '', think: '', model: $('model').value, set, ...(sum ? { compact: true, keep: sum.keep, n: msgs.length } : {}) };
   if (cont) m.content = m.content.trimEnd();
   const history = wire(msgs, m).concat(sum ? [{ role: 'user', content: SUMQ + (sum.extra ? '\n\n' + sum.extra : '') }] : []);
+  // Ensure MCP servers are loaded before sending tools (fixes timing race on new chat)
+  if (!cont && !sum && $('tools').checked && mcp.servers.length === 0 && !mcp.error) {
+    status('Loading tools…');
+    await mcpLoad();
+    status('');
+  }
   const ts = !cont && !sum && $('tools').checked ? toolset() : { defs: [], by: {} };
   if (!cont) add(chat, m);
   show();
@@ -2915,6 +2922,10 @@ let listed = false;
 drop($('tint'));
 $('tint').value = store.get('tint', 'auto'); $('tint').sync(); tint();
 $('tint').onchange = () => { store.set('tint', $('tint').value); tint(); };
+// The webclient version, separate from the rustingstrata binary version.
+// Update this when making changes to the web interface.
+const WEBCLIENT_VERSION = '0.4.16';
+
 // The server's version, from GET /props (build_info: "rustingstrata X.Y.Z"). Best effort:
 // shown in the server panel's Version line; left as "–" when the server does not answer.
 let srvVerTried = false;
@@ -3400,6 +3411,10 @@ if (location.hash === '#selftest') selftest();
 
 show();
 if (matchMedia('(min-width: 1100px)').matches && DOCK[store.get('dock', '')]) dock(store.get('dock', ''));   // the panel open last time
+// Set the webclient version (separate from the rustingstrata binary version).
+$('webclientver').textContent = 'webclient ' + WEBCLIENT_VERSION;
+$('webclientver').title = 'This browser interface version';
+
 models();
 poll(true);
 stats();
