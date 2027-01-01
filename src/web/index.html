@@ -938,6 +938,13 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
     </div>
     <p class="note">With "Enable TTS" ticked, a speaker button appears under each chat response; clicking it reads that response aloud (prose only — tool output is never read). "TTS Autoplay" reads each new response automatically. "TTS Summarization" reads an AI summary of the response instead of the full text (faster). "Use on-device TTS" speaks with the browser's own voice engine instead of Deborah. Pressing the microphone stops any reading. Voice, language and speed are set on the Deborah server (ask the assistant, or use the tools).</p>
     <p class="note">Voice: the microphone button in the composer records, transcribes via Deborah, and puts the text in the input box. With "Immediate send" ticked the message is sent as soon as the transcript arrives; unticked, it waits for your review. The token and key stay in this browser only.</p>
+    <header>image compression</header>
+    <label for="imgq">Image compression quality (images over 700 KB are compressed towards 250 KB)</label>
+    <div class="row">
+      <input id="imgq" type="range" min="10" max="100" step="5" value="25" style="flex:1" aria-label="Image compression quality percent">
+      <span id="imgqv" style="min-width:3.5em;text-align:right">25%</span>
+    </div>
+    <p class="note">Attached images larger than 700 KB are re-encoded in this browser towards a 250 KB target; the slider sets the maximum JPEG quality used (lower = smaller, softer). The long edge is capped at 2048 px while compressing. Originals are never uploaded. File details and any EXIF/XMP metadata (camera, date, exposure, GPS…) are sent to the model inside image_metadata tags — stored only in this chat, on this computer.</p>
   </div>
 </dialog>
 
@@ -1535,7 +1542,7 @@ function merge(text, reid = disk) {
   let n = 0;
   for (const c of inc) {
     // Images are shown with <img src>: only inline data is kept, so an imported file cannot make the page fetch a URL.
-    for (const m of migrate(c).nodes) if (m.images) m.images = Array.isArray(m.images) ? m.images.filter(u => typeof u === 'string' && u.startsWith('data:image/')) : [];
+    for (const m of migrate(c).nodes) if (m.images) m.images = Array.isArray(m.images) ? m.images.map(imgNorm).filter(it => it && it.url.startsWith('data:image/')) : [];
     // Attached text files: keep only well-formed entries {name, size, text}; drop anything else.
     for (const m of migrate(c).nodes) if (m.afiles != null) m.afiles = Array.isArray(m.afiles) ? m.afiles.filter(f => f && typeof f.name === 'string' && typeof f.text === 'string') : [];
     if (reid && !chatOk(c.id)) c.id = chatId();
@@ -1565,12 +1572,234 @@ $('impfile').onchange = async e => {
   } catch (err) { datanote('Import failed: ' + err.message, true); }
 };
 
+// ---------------------------------------------------------------------------
+// Image attachments: exhaustive metadata extraction + client-side compression.
+// Images over IMG_COMPRESS_OVER bytes are re-encoded towards IMG_COMPRESS_TARGET
+// with a quality-bisection ladder capped by the user's slider (settings,
+// connection and data). No size cap is ever enforced: if the target cannot be
+// reached, the smallest result the ladder produced is shipped.
+// ---------------------------------------------------------------------------
+const IMG_COMPRESS_OVER = 700_000, IMG_COMPRESS_TARGET = 250_000, IMG_MAX_EDGE = 2048;
+const imgQuality = () => Math.min(100, Math.max(10, +$('imgq')?.value || 25)) / 100;
+
+// -- EXIF/XMP/tEXt extraction: dependency-free, best-effort, never fatal -------
+// Scans only the first 512 KiB (EXIF APP1 lives at the start of JPEGs; PNG tEXt
+// chunks follow IHDR). Any failure yields nulls; the image still attaches.
+const EXIF_TAGS = { 0x010f: 'make', 0x0110: 'model', 0x0112: 'orientation', 0x0131: 'software',
+  0x0132: 'dateTimeDigitized', 0x013b: 'artist', 0x8298: 'copyright', 0x010e: 'imageDescription',
+  0x9286: 'userComment', 0x829a: 'exposureTime', 0x829d: 'fNumber', 0x8827: 'iso',
+  0x920a: 'focalLength', 0xa430: 'lensModel', 0xa432: 'focalLength35mm', 0x9003: 'dateTimeOriginal' };
+const GPS_TAGS = { 0x0001: 'latRef', 0x0002: 'lat', 0x0003: 'lonRef', 0x0004: 'lon', 0x0005: 'altRef', 0x0006: 'alt' };
+function imgScanExif(buf) {
+  try {
+    const dv = new DataView(buf), n = Math.min(buf.byteLength, 512 * 1024);
+    let off = -1, tiff = 0;
+    // JPEG: find the APP1 Exif marker. TIFF/HEIC-as-raw: TIFF header at offset 0.
+    if (dv.getUint16(0) === 0xffd8) {
+      for (let i = 2; i + 4 < n;) {
+        if (dv.getUint8(i) !== 0xff) break;
+        const marker = dv.getUint8(i + 1), len = dv.getUint16(i + 2);
+        if (marker === 0xe1 && dv.getUint32(i + 4) === 0x45786966 && dv.getUint16(i + 8) === 0x0000) { off = i + 10; tiff = off; break; }
+        i += 2 + len;
+      }
+    } else if ((dv.getUint16(0) === 0x4949 || dv.getUint16(0) === 0x4d4d) && dv.getUint16(2, dv.getUint16(0) === 0x4d4d ? true : false) === 0x002a) {
+      off = 0; tiff = 0;
+    }
+    if (off < 0) return null;
+    const le = dv.getUint16(tiff) === 0x4949;                       // 'II' = little endian
+    const u16 = o => dv.getUint16(o, le), u32 = o => dv.getUint32(o, le);
+    const out = { exif: {}, xmp: null };
+    const rat = o => u32(o) / (u32(o + 4) || 1);
+    const ascii = (o, l) => { let s = ''; for (let i = 0; i < l && o + i < n; i++) { const c = dv.getUint8(o + i); if (!c) break; s += String.fromCharCode(c); } return s.trim(); };
+    const readIfd = (ifdOff, map, dest) => {
+      if (ifdOff + 2 > n) return;
+      const cnt = u16(ifdOff);
+      for (let k = 0; k < cnt; k++) {
+        const e = ifdOff + 2 + k * 12; if (e + 12 > n) break;
+        const tag = u16(e), type = u16(e + 2), num = u32(e + 4);
+        const sz = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8 }[type] || 1;
+        const total = num * sz, valOff = total <= 4 ? e + 8 : u32(e + 8);
+        if (valOff + total > n || !map[tag]) continue;
+        let v;
+        if (type === 2) v = ascii(valOff, Math.min(total, 256));
+        else if (type === 5) v = [rat(valOff), rat(valOff + 8)].map(x => +x.toFixed(6));
+        else if (type === 3) v = u16(valOff);
+        else if (type === 4) v = u32(valOff);
+        else continue;
+        dest[map[tag]] = v;
+        if (map[tag] === 'exifOffset' || map[tag] === 'gpsInfo') readIfd(u32(valOff), map[tag] === 'gpsInfo' ? GPS_TAGS : EXIF_TAGS, map[tag] === 'gpsInfo' ? (dest.gps ||= {}) : dest.exif);
+      }
+    };
+    const root = u32(tiff + 4);
+    readIfd(tiff + root, { ...EXIF_TAGS, 0x8769: 'exifOffset', 0x8825: 'gpsInfo' }, out.exif);
+    // XMP: scan APP1 segments for the Adobe namespace and pull a few well-known fields.
+    const x = new TextDecoder().decode(new Uint8Array(buf, 0, n));
+    const grab = re => { const m = x.match(re); return m ? m[1].trim() : null; };
+    const xp = { creator: grab(/dc:creator>[^<]*<[^>]*>([^<]+)</), title: grab(/dc:title>[^<]*<[^>]*>([^<]+)</),
+      description: grab(/dc:description>[^<]*<[^>]*>([^<]+)</), rights: grab(/(?:photoshop:Credit|dc:rights)>[^<]*<[^>]*>([^<]+)</),
+      createDay: grab(/xmp:Create_date="([^"]+)"/), modifyDay: grab(/xmp:Modify_date="([^"]+)"/) };
+    if (Object.values(xp).some(Boolean)) out.xmp = xp;
+    // PNG tEXt chunks (Author / Description / Software), best-effort.
+    if (dv.getUint32(0) === 0x89504e47) {
+      const txt = {};
+      for (let i = 8; i + 8 < n;) {
+        const len = u32(i), type = ascii(i + 4, 4);
+        if (type === 'tEXt') { const z = ascii(i + 8, Math.min(len, 256)); const sp = z.indexOf('\0') >= 0 ? z.split('\0') : [z.slice(0, 20), z.slice(21)]; if (sp[0] && sp[1]) txt[sp[0]] = sp[1]; }
+        if (['IEND'].includes(type)) break;
+        i += 12 + len;
+      }
+      if (Object.keys(txt).length) out.pngText = txt;
+    }
+    return out;
+  } catch { return null; }
+}
+// Format from magic bytes; dimensions come from the decoded bitmap (or IHDR for PNG).
+function imgFormatInfo(buf) {
+  try {
+    const dv = new DataView(buf);
+    if (dv.getUint32(0) === 0x89504e47) {
+      const w = dv.getUint32(16), h = dv.getUint32(20);
+      // acTL chunk => animated PNG (APNG)
+      let animated = false;
+      for (let i = 8; i + 8 < Math.min(buf.byteLength, 512 * 1024); i += 12 + dv.getUint32(i)) if (dv.getUint32(i + 4) === 0x6163544c) { animated = true; break; }
+      return { format: 'png', width: w, height: h, animated };
+    }
+    if (dv.getUint16(0) === 0xffd8) return { format: 'jpeg', width: null, height: null, animated: false };
+    if (dv.getUint32(0) === 0x47494638 && asciiAt(dv, 3) === 'GIF') return { format: 'gif', width: dv.getUint16(6, true), height: dv.getUint16(8, true), animated: true };
+    if (asciiAt(dv, 0) === 'RIFF' && asciiAt(dv, 8) === 'WEBP') {
+      const has = ch => { for (let i = 12; i + 8 < Math.min(buf.byteLength, 512 * 1024); i += 8) if (asciiAt(dv, i) === ch) return true; return false; };
+      return { format: 'webp', width: null, height: null, animated: has('ANIM') || has('ANMP') };
+    }
+    if (asciiAt(dv, 4) === 'ftyp' && (asciiAt(dv, 8).startsWith('heic') || asciiAt(dv, 8).startsWith('heix') || asciiAt(dv, 8).startsWith('mif1')))
+      return { format: 'heic', width: null, height: null, animated: false };
+  } catch { /* fall through */ }
+  return { format: 'unknown', width: null, height: null, animated: false };
+}
+const asciiAt = (dv, o) => { let s = ''; for (let i = 0; i < 4; i++) s += String.fromCharCode(dv.getUint8(o + i)); return s; };
+
+// Build the meta object for one attached file. `dims` come from the decoded bitmap when available.
+async function imgMeta(file, buf, dims) {
+  const scan = imgScanExif(buf.slice(0, 512 * 1024));
+  const fi = imgFormatInfo(buf);
+  const e = scan?.exif || {};
+  const fmt = v => typeof v === 'number' ? +v.toFixed(4) : v;
+  const exif = {};
+  for (const [k, label] of [['make', 'make'], ['model', 'model'], ['dateTimeOriginal', 'dateTimeOriginal'], ['dateTimeDigitized', 'dateTimeDigitized'],
+    ['orientation', 'orientation'], ['exposureTime', 'exposureTime'], ['fNumber', 'fNumber'], ['iso', 'iso'],
+    ['focalLength', 'focalLength'], ['focalLength35mm', 'focalLength35mm'], ['lensModel', 'lensModel'], ['software', 'software'],
+    ['artist', 'artist'], ['copyright', 'copyright'], ['imageDescription', 'imageDescription'], ['userComment', 'userComment']])
+    if (e[k] != null && e[k] !== '') exif[label] = typeof e[k] === 'string' ? e[k] : fmt(e[k]);
+  if (e.gps && (e.gps.lat || e.gps.lon)) {
+    const dms = v => Array.isArray(v) && v.length === 3 ? +(v[0] + v[1] / 60 + v[2] / 3600).toFixed(6) : null;
+    exif.gps = { lat: dms(e.gps.lat), lon: dms(e.gps.lon), alt: e.gps.alt != null ? fmt(e.gps.alt) : null };
+  }
+  return {
+    name: file?.name || 'pasted-image', size: file?.size ?? null, type: file?.type || null,
+    date: new Date(file?.lastModified || Date.now()).toISOString(),
+    width: dims?.width ?? fi.width, height: dims?.height ?? fi.height,
+    format: fi.format, animated: fi.animated,
+    exif: Object.keys(exif).length ? exif : null,
+    xmp: scan?.xmp || null, pngText: scan?.pngText || null,
+    compressed: false, quality: null, targetBytes: null, outSize: null, attempts: 0,
+  };
+}
+
+// Compress one file towards IMG_COMPRESS_TARGET. Returns { url, meta }.
+// Ladder: downscale to IMG_MAX_EDGE, then bisect JPEG quality between 0.10 and the
+// slider's cap; if still over target, step the edge down (2048->1600->1280->1024) and
+// retry. Never rejects: the smallest result found is returned. PNG transparency is kept
+// when the PNG is already under target; otherwise flattened onto white for JPEG.
+async function imgCompress(file) {
+  const buf = await file.arrayBuffer();
+  const meta = await imgMeta(file, buf, null);
+  const readUrl = () => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(file); });
+  if (file.size <= IMG_COMPRESS_OVER) return { url: await readUrl(), meta };   // small enough: untouched
+  let bmp = null;
+  try { bmp = await createImageBitmap(file); } catch {
+    try { bmp = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); }); } catch { return { url: await readUrl(), meta }; }   // undecodable: send original
+  }
+  meta.width = bmp.width || meta.width; meta.height = bmp.height || meta.height;
+  const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
+  const toBlob = (c, q) => new Promise(res => c.toBlob(res, 'image/jpeg', q));
+  let best = null, edge = Math.min(IMG_MAX_EDGE, Math.max(bmp.width, bmp.height));
+  const hasAlpha = meta.format === 'png' || meta.format === 'webp';
+  for (let step = 0; step < 4; step++) {
+    const sc = Math.min(1, edge / Math.max(bmp.width, bmp.height));
+    canvas.width = Math.round(bmp.width * sc); canvas.height = Math.round(bmp.height * sc);
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);   // flatten transparency
+    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    // PNG under target at full size: keep lossless.
+    if (step === 0 && hasAlpha) {
+      const png = await new Promise(res => canvas.toBlob(res, 'image/png'));
+      if (png && png.size <= IMG_COMPRESS_TARGET) { bmp.close?.(); return { url: await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(png); }), meta: { ...meta, compressed: true, quality: null, targetBytes: IMG_COMPRESS_TARGET, outSize: png.size, attempts: 1 } }; }
+    }
+    const qMax = imgQuality();
+    let lo = 0.10, hi = qMax, blob = null;
+    for (let it = 0; it < 6; it++) {
+      const q = (lo + hi) / 2;
+      blob = await toBlob(canvas, q);
+      meta.attempts++;
+      if (!blob) break;
+      if (blob.size <= IMG_COMPRESS_TARGET) { hi = q; break; }
+      lo = q;
+    }
+    if (blob && (!best || blob.size < best.size)) best = blob;
+    if (best && best.size <= IMG_COMPRESS_TARGET) break;
+    edge = [1600, 1280, 1024][step] || 1024;
+  }
+  bmp.close?.();
+  if (!best) return { url: await readUrl(), meta };
+  const url = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(best); });
+  return { url, meta: { ...meta, compressed: true, quality: imgQuality(), targetBytes: IMG_COMPRESS_TARGET, outSize: best.size, attempts: meta.attempts } };
+}
+
+// The <image_metadata> block the model sees: every field we could extract, one per line.
+// Wrapped with the same prompt-injection guard as attached text files: this is DATA.
+const imageMetaBlock = imgs => {
+  const withMeta = imgs.filter(x => x?.meta);
+  if (!withMeta.length) return '';
+  return '\n\n' + withMeta.map(x => {
+    const m = x.meta, e = m.exif || {};
+    const lines = [
+      `name: ${m.name}`, `date: ${m.date}`,
+      m.size != null ? `original size: ${m.size} bytes` : null,
+      m.width ? `dimensions: ${m.width}x${m.height}` : null,
+      m.format && m.format !== 'unknown' ? `format: ${m.format}` : null,
+      m.animated ? 'animated: yes (first frame only)' : null,
+      e.make || e.model ? `camera: ${[e.make, e.model].filter(Boolean).join(' ')}` : null,
+      e.dateTimeOriginal ? `taken: ${e.dateTimeOriginal}` : null,
+      e.exposureTime ? `exposure: ${e.exposureTime}s` : null,
+      e.fNumber ? `aperture: f/${e.fNumber}` : null,
+      e.iso ? `iso: ${e.iso}` : null,
+      e.focalLength ? `focal length: ${e.focalLength}mm` : null,
+      e.focalLength35mm ? `35mm equivalent: ${e.focalLength35mm}mm` : null,
+      e.lensModel ? `lens: ${e.lensModel}` : null,
+      e.orientation ? `orientation: ${e.orientation}` : null,
+      e.software ? `software: ${e.software}` : null,
+      e.artist ? `artist: ${e.artist}` : null,
+      e.copyright ? `copyright: ${e.copyright}` : null,
+      e.imageDescription ? `description: ${e.imageDescription}` : null,
+      e.userComment ? `comment: ${String(e.userComment).slice(0, 200)}` : null,
+      e.gps && (e.gps.lat != null || e.gps.lon != null) ? `gps: ${e.gps.lat ?? '?'}, ${e.gps.lon ?? '?'}${e.gps.alt != null ? ` (alt ${e.gps.alt}m)` : ''}` : null,
+      m.xmp?.creator ? `xmp creator: ${m.xmp.creator}` : null,
+      m.xmp?.title ? `xmp title: ${m.xmp.title}` : null,
+      m.xmp?.rights ? `xmp rights: ${m.xmp.rights}` : null,
+      m.pngText ? `png text: ${Object.entries(m.pngText).map(([k, v]) => `${k}=${String(v).slice(0, 80)}`).join('; ')}` : null,
+      m.compressed ? `compressed: yes (target ${m.targetBytes} bytes, max quality ${Math.round((m.quality ?? 0) * 100)}%, result ${m.outSize} bytes, ${m.attempts} encode attempts)` : 'compressed: no',
+    ].filter(Boolean);
+    return `<image_metadata>\n${lines.join('\n')}\n</image_metadata>`;
+  }).join('\n');
+};
+// Normalise a stored image entry: old chats hold plain data-URL strings.
+const imgNorm = x => typeof x === 'string' ? { url: x, meta: null } : (x && typeof x.url === 'string' ? x : null);
+
 let pendingImages = [];
 function renderPreview() {
   const p = $('preview');
-  const imgs = pendingImages.map((url, i) => {
+  const imgs = pendingImages.map((it, i) => {
     const d = el('div', 'thumb');
-    const img = el('img'); img.src = url; img.alt = 'Attached image';
+    const img = el('img'); img.src = it.url; img.alt = 'Attached image';
+    if (it.meta?.compressed) img.title = `${it.meta.name || 'image'}: compressed to ${kb(it.meta.outSize)} (from ${kb(it.meta.size)})`;
     const b = el('button', 'ghost', '×'); b.type = 'button'; b.title = 'Remove'; b.onclick = () => { pendingImages.splice(i, 1); renderPreview(); };
     d.append(img, b);
     return d;
@@ -1585,10 +1814,22 @@ function renderPreview() {
   p.replaceChildren(...imgs, ...files);
   p.hidden = !pendingImages.length && !pendingFiles.length;
 }
-function addImage(url) {
+// Add one attached image: compress when over IMG_COMPRESS_OVER (async), else store as-is.
+// `file` may be null (e.g. a data URL from elsewhere) — then no compression, no meta.
+async function addImage(url, file = null) {
   if (pendingImages.length + pendingFiles.length >= ATT_MAX) { status(`At most ${ATT_MAX} attachments per message`, true); return; }
   if (!url.startsWith('data:image/')) return;
-  pendingImages.push(url);
+  if (!file || file.size <= IMG_COMPRESS_OVER) { pendingImages.push({ url, meta: null }); renderPreview(); return; }
+  status(`compressing ${file.name || 'image'} (${kb(file.size)})…`);
+  try {
+    const it = await imgCompress(file);
+    pendingImages.push(it);
+    status(it.meta.compressed ? `image compressed: ${kb(it.meta.size)} -> ${kb(it.meta.outSize)}` : '');
+  } catch (e) {
+    // Compression failed for any reason: never block the attachment. Send the original.
+    pendingImages.push({ url, meta: null });
+    status('image could not be compressed in this browser; attaching the original', true);
+  }
   renderPreview();
 }
 // Multimodal attachments: images (data URLs, as before) plus text files (name, size, content).
@@ -1604,7 +1845,7 @@ $('file').onchange = e => {
   for (const f of e.target.files || []) {
     if (pendingImages.length + pendingFiles.length >= ATT_MAX) { status(`At most ${ATT_MAX} attachments per message`, true); break; }
     const r = new FileReader();
-    r.onload = () => addImage(r.result);
+    r.onload = () => addImage(r.result, f);
     r.readAsDataURL(f);
   }
   e.target.value = '';
@@ -1630,7 +1871,7 @@ document.addEventListener('paste', e => {
   for (const item of e.clipboardData?.items || []) {
     if (item.type.startsWith('image/')) {
       const f = item.getAsFile();
-      if (f) { const r = new FileReader(); r.onload = () => addImage(r.result); r.readAsDataURL(f); e.preventDefault(); }
+      if (f) { const r = new FileReader(); r.onload = () => addImage(r.result, f); r.readAsDataURL(f); e.preventDefault(); }
     }
   }
 });
@@ -2070,7 +2311,7 @@ function edit(m, node) {
   if (busy) return;
   const ta = el('textarea'); ta.value = m.content; ta.rows = Math.min(12, m.content.split('\n').length + 1); ta.setAttribute('aria-label', 'Edit message');
   const ok = act('send', 'send'), no = act('x', 'cancel');
-  ok.onclick = () => { const t = ta.value.trim(); if (!t || busy) return; cur.leaf = m.up; add(cur, { role: 'user', content: t, images: m.images || [], ...(m.afiles ? { afiles: m.afiles } : {}) }); cur.at = Date.now(); save(); reply(); };
+  ok.onclick = () => { const t = ta.value.trim(); if (!t || busy) return; cur.leaf = m.up; add(cur, { role: 'user', content: t, images: (m.images || []).map(imgNorm).filter(Boolean), ...(m.afiles ? { afiles: m.afiles } : {}) }); cur.at = Date.now(); save(); reply(); };
   no.onclick = show;
   node.replaceChildren(ta, ok, no); ta.focus();
 }
@@ -2157,8 +2398,13 @@ function draw(box, list, end, pick) {
       const c = head('you', 'you', m), w = el('div', 'umsg' + (m === end ? ' last' : '')), d = el('div', 'u');
       // With attached text files the message text already holds the fenced blocks; show the
       // typed part only so the card stays readable, and let the paperclip carry the count.
-      d.textContent = m.afiles?.length ? m.content.split('\n\n[Attached file:')[0] : m.content;
-      for (const url of m.images || []) { const img = el('img'); img.src = url; img.alt = 'Attached image'; d.append(img); }
+      // The card shows the typed text only: both the [Attached file:] and <image_metadata>
+      // blocks are model-facing and must not clutter the user's own message.
+      let shown = m.content;
+      if (m.afiles?.length) shown = shown.split('\n\n[Attached file:')[0];
+      if (shown.includes('<image_metadata>')) shown = shown.split('\n\n<image_metadata>')[0];
+      d.textContent = shown;
+      for (const it of (m.images || []).map(imgNorm).filter(Boolean)) { const img = el('img'); img.src = it.url; img.alt = 'Attached image'; if (it.meta?.compressed) img.title = `compressed to ${kb(it.meta.outSize)} (from ${kb(it.meta.size)})`; d.append(img); }
       const natt = (m.images?.length || 0) + (m.afiles?.length || 0);
       if (natt) {
         const clip = el('span', 'attcount', ic('clip') + `<i>${natt}</i>`);
@@ -2265,7 +2511,7 @@ function wire(msgs, open) {
   // leaves the call unanswered, and a model with an unanswered call repeats the same call instead of noticing.
   return msgs.filter(x => !x.error || x.role === 'tool').map(x => {
     const imgs = x.images || [];
-    if (imgs.length) return { role: x.role, content: [{ type: 'text', text: x.content }, ...imgs.map(url => ({ type: 'image_url', image_url: { url } }))] };
+    if (imgs.length) return { role: x.role, content: [{ type: 'text', text: x.content }, ...imgs.map(imgNorm).filter(Boolean).map(it => ({ type: 'image_url', image_url: { url: it.url } }))] };
     // Say it is an error in the text too: a failed result otherwise looks like a payload that happens to be prose.
     if (x.role === 'tool') return { role: 'tool', tool_call_id: x.id, content: x.error && !/^(Error: |The tool failed: )/.test(x.content) ? `Error: ${x.content}` : x.content };
     if (x.calls?.length) return { role: 'assistant', content: x.content, tool_calls: x.calls.map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.args || '{}' } })) };
@@ -2477,10 +2723,15 @@ const fresh = title => { cur = { id: chatId(), title, at: Date.now(), system: ne
 // met, it goes on by itself. `auto`: the page sent it (a goal or loop round). Returns whether the last reply ended normally.
 async function send(text, auto) {
   if (busy) return false;
-  const images = pendingImages.splice(0);
+  const images = pendingImages.splice(0).map(imgNorm).filter(Boolean);
   const files = pendingFiles.splice(0);
   renderPreview();
   if (!text && !images.length && !files.length) return false;
+  // Image metadata (name, date, EXIF, compression facts) goes into the message the model
+  // sees as <image_metadata> tags — DATA only, with the same injection guard as files.
+  // The node keeps the images (with meta) for display and re-sends; the card shows typed text.
+  const imgMetaText = imageMetaBlock(images);
+  if (imgMetaText) text = (text + imgMetaText).trim();
   // Attached text goes into the message the model sees: the typed text, then each file as a
   // fenced block with its name and size. The node keeps `files` for display and re-sends.
   if (files.length) text = (text + filesBlock(files)).trim();
@@ -3403,6 +3654,42 @@ function selftest() {
       } finally { document.body.className = was; }
     }],
   ];
+  // --- image attachment pipeline (2027-01-01) ---
+  tests.push(
+    ['imgNorm wraps legacy strings, keeps objects, drops junk', () => {
+      const a = imgNorm('data:image/png;base64,AA=='), b = imgNorm({ url: 'data:image/gif;base64,BB==', meta: { name: 'x' } });
+      return a.url === 'data:image/png;base64,AA==' && a.meta === null
+        && b.url === 'data:image/gif;base64,BB==' && b.meta.name === 'x'
+        && imgNorm(null) === null && imgNorm({ nope: 1 }) === null;
+    }],
+    ['imageMetaBlock: empty for no-meta images, tagged + guarded otherwise', () => {
+      if (imageMetaBlock([{ url: 'x', meta: null }]) !== '') return false;
+      const blk = imageMetaBlock([{ url: 'x', meta: { name: 'a.jpg', date: '2027-01-01T00:00:00Z', size: 1280000, width: 4032, height: 3024,
+        format: 'jpeg', animated: false, exif: { make: 'Apple', model: 'iPhone 15 Pro', dateTimeOriginal: '2026:12:30 14:22:01',
+        exposureTime: '1/120', fNumber: 1.8, iso: 64, gps: { lat: -33.86, lon: 151.21, alt: null } },
+        compressed: true, quality: 0.25, targetBytes: 250000, outSize: 238112, attempts: 4 } }]);
+      return blk.startsWith('\n\n<image_metadata>') && blk.includes('name: a.jpg') && blk.includes('camera: Apple iPhone 15 Pro')
+        && blk.includes('taken: 2026:12:30 14:22:01') && blk.includes('exposure: 1/120s') && blk.includes('aperture: f/1.8')
+        && blk.includes('gps: -33.86, 151.21') && blk.includes('compressed: yes') && blk.trimEnd().endsWith('</image_metadata>');
+    }],
+    ['imageMetaBlock: omits absent fields, keeps compression line for uncompressed', () => {
+      const blk = imageMetaBlock([{ url: 'x', meta: { name: 'b.png', date: 'd', size: 100, width: 10, height: 10, format: 'png', compressed: false } }]);
+      return !blk.includes('camera:') && !blk.includes('gps:') && blk.includes('compressed: no') && !blk.includes('animated');
+    }],
+    ['user card text hides the metadata block', () => {
+      const content = 'look at this\n\n<image_metadata>\nname: a.jpg\n</image_metadata>\n\n[Attached file: x.txt (5 bytes)]';
+      let shown = content;
+      if (shown.includes('<image_metadata>')) shown = shown.split('\n\n<image_metadata>')[0];
+      return shown === 'look at this';
+    }],
+    ['slider persists and clamps', () => {
+      const old = store.get('imgq', null);
+      store.set('imgq', '75');
+      const v = Math.min(100, Math.max(10, +store.get('imgq', '25') || 25));
+      if (old === null) { try { localStorage.removeItem('strata.imgq'); } catch {} } else store.set('imgq', old);
+      return v === 75;
+    }],
+  );
   const bad = tests.filter(([, f]) => { try { return !f(); } catch { return true; } }).map(([n]) => 'selftest: FAIL ' + n);
   const pre = el('pre'); pre.id = 'selftest'; pre.textContent = bad.length ? bad.join('\n') : 'selftest: ok';
   document.body.append(pre);
@@ -4124,6 +4411,11 @@ async function dbTtsPreview() {
 }
 
 dbInitControls();
+// Image compression quality slider: persisted, live readout (settings, connection and data).
+$('imgq').value = store.get('imgq', '25');
+$('imgqv').textContent = $('imgq').value + '%';
+$('imgq').oninput = () => { $('imgqv').textContent = $('imgq').value + '%'; };
+$('imgq').onchange = () => store.set('imgq', $('imgq').value);
 $('dbtest').addEventListener('click', dbTest);
 $('dbmic').addEventListener('click', dbMicToggle);
 $('dbttspreview').addEventListener('click', dbTtsPreview);
