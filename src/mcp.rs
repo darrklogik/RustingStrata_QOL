@@ -267,12 +267,36 @@ impl Server {
     }
 }
 
+/// Server startup status for detached-thread tracking.
+#[derive(Clone, Debug)]
+enum ServerStatus {
+    Starting,
+    Ready(Vec<Value>),
+    Failed(String),
+}
+
 /// All servers of one config file. Each server has its own lock: a slow tool blocks only its own server (the name
 /// is kept outside that lock so finding a server never waits for a running call).
-pub struct Hub { path: PathBuf, servers: Mutex<Vec<(String, std::sync::Arc<Mutex<Server>>)>>, loaded: Mutex<bool>, error: Mutex<Option<String>> }
+pub struct Hub {
+    path: PathBuf,
+    servers: Mutex<Vec<(String, std::sync::Arc<Mutex<Server>>)>>,
+    loaded: Mutex<bool>,
+    error: Mutex<Option<String>>,
+    /// Tracks async startup progress of detached threads. Hub::list() polls this
+    /// with a timeout instead of blocking on std::thread::scope (which cannot cancel).
+    status: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, ServerStatus>>>,
+}
 
 impl Hub {
-    pub fn new(path: PathBuf) -> Hub { Hub { path, servers: Default::default(), loaded: Default::default(), error: Default::default() } }
+    pub fn new(path: PathBuf) -> Hub {
+        Hub {
+            path,
+            servers: Default::default(),
+            loaded: Default::default(),
+            error: Default::default(),
+            status: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        }
+    }
 
     /// Reads the file on first use (and again on `reload`, which also stops the running servers).
     fn load(&self, reload: bool) {
@@ -290,39 +314,86 @@ impl Hub {
     }
 
     /// The servers with their tools (starting those not yet up, in parallel) and, per server, why it failed.
+    ///
+    /// Option D: detached threads + status polling. Instead of std::thread::scope (which blocks until ALL
+    /// threads finish and cannot cancel them), we spawn detached threads that own Arc clones and update a
+    /// shared status map. Hub::list() polls the map with a timeout and returns regardless of thread state.
+    /// Stuck threads leak (they hold the per-server mutex), but the hub stays responsive. Reload creates
+    /// fresh servers with new mutexes, effectively abandoning the stuck threads.
     pub fn list(&self, reload: bool) -> Value {
         self.load(reload);
         let servers = self.servers.lock().unwrap().clone();
-        // Per-server timeout: if up() takes longer than STRATA_MCP_TIMEOUT seconds, abandon it.
-        // std::thread::scope does not support timeouts, so we use a channel to signal completion.
-        let (tx, rx) = std::sync::mpsc::channel::<()>();
-        let timeout_secs = timeout().as_secs();
-        std::thread::scope(|sc| for (_, s) in &servers {
-            let tx = tx.clone();
-            sc.spawn(move || {
+        let timeout_dur = timeout();
+
+        // Reset status map for this call
+        {
+            let mut status = self.status.lock().unwrap();
+            status.clear();
+            for (name, _) in &servers {
+                status.insert(name.clone(), ServerStatus::Starting);
+            }
+        }
+
+        // Spawn detached threads — each owns an Arc clone of the server and the status map.
+        // These threads are NOT joined; they run independently and update the status map.
+        for (name, s) in &servers {
+            let s = s.clone();
+            let status = self.status.clone();
+            let name = name.clone();
+            std::thread::spawn(move || {
+                // Try to lock; if another thread holds it (e.g. from a previous stuck call),
+                // we'll time out on the status poll below anyway.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut s = s.lock().unwrap();
                     s.error = s.up().err().map(|e| format!("{e:#}"));
+                    (s.tools.clone(), s.error.clone())
                 }));
-                let _ = tx.send(());
-                if result.is_err() {
-                    let mut s = s.lock().unwrap();
-                    s.error = Some("server panicked during startup".to_string());
+                let mut status = status.lock().unwrap();
+                match result {
+                    Ok((tools, error)) => {
+                        if let Some(err) = error {
+                            status.insert(name, ServerStatus::Failed(err));
+                        } else {
+                            status.insert(name, ServerStatus::Ready(tools));
+                        }
+                    }
+                    Err(_) => {
+                        status.insert(name, ServerStatus::Failed("server panicked during startup".to_string()));
+                    }
                 }
             });
-        });
-        drop(tx);
-        // Wait for all servers with a timeout
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
-        loop {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() { break; }
-            match rx.recv_timeout(remaining) {
-                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
-            }
         }
-        let list: Vec<_> = servers.iter().map(|(name, s)| { let s = s.lock().unwrap(); json!({"name": name, "error": s.error, "tools": s.tools}) }).collect();
+
+        // Poll the status map with a timeout. Return as soon as all servers have a
+        // terminal status (Ready or Failed), or the timeout expires.
+        let deadline = std::time::Instant::now() + timeout_dur;
+        loop {
+            let all_done = {
+                let status = self.status.lock().unwrap();
+                servers.iter().all(|(name, _)| {
+                    matches!(status.get(name), Some(ServerStatus::Ready(_)) | Some(ServerStatus::Failed(_)))
+                })
+            };
+            if all_done || std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+
+        // Build the response from the status map (synchronous, local state).
+        // For servers that finished, use their tools/error. For still-starting ones,
+        // report them as starting (the client will retry).
+        let status = self.status.lock().unwrap();
+        let list: Vec<_> = servers.iter().map(|(name, _)| {
+            match status.get(name) {
+                Some(ServerStatus::Ready(tools)) => json!({"name": name, "error": null, "tools": tools}),
+                Some(ServerStatus::Failed(err)) => json!({"name": name, "error": err, "tools": []}),
+                Some(ServerStatus::Starting) | None => {
+                    json!({"name": name, "error": "server still starting (timeout reached)", "tools": []})
+                }
+            }
+        }).collect();
+
         json!({"path": self.path, "error": *self.error.lock().unwrap(), "servers": list})
     }
 
